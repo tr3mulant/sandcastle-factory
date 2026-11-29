@@ -1,15 +1,5 @@
 # sandcastle-factory
 
-## Worktrees
-
-Create git worktrees outside this checkout, at `../sandcastle-factory-worktrees/<name>`, always starting from the latest default branch:
-
-```
-git fetch origin && git worktree add ../sandcastle-factory-worktrees/<name> -b <branch> origin/HEAD
-```
-
-(If `origin/HEAD` is missing, run `git remote set-head origin --auto` once.) Never use a tool's built-in worktree location inside the repo. Remove the worktree when done.
-
 ## Agent skills
 
 ### Issue tracker
@@ -23,3 +13,7 @@ Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `
 ### Domain docs
 
 Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
+
+### Branching
+
+Branches are `feat/`, `fix/`, `docs/`, `research/` or `chore/`, with the issue number when there is one; worktrees live in `.agents/worktrees/`. See `docs/agents/branching.md`.
