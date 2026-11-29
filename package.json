@@ -1,0 +1,13 @@
+{
+  "name": "sandcastle-factory",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "work": "tsx --env-file=.env work.ts",
+    "image": "sh -c 'docker build -t sandcastle:$0 --build-arg AGENT_UID=$(id -u) --build-arg AGENT_GID=$(id -g) docker/$0'"
+  },
+  "devDependencies": {
+    "@ai-hero/sandcastle": "0.14.1",
+    "tsx": "4.23.15"
+  }
+}
