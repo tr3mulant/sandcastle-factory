@@ -1,2 +1,6 @@
 node_modules/
-.env
+
+# Every root-level dotfile/dotdir is ignored: agent and editor scratch (.claude/, .cursor/, ...)
+# and local secrets. Allow-list the ones the project owns.
+/.*
+!/.gitignore
