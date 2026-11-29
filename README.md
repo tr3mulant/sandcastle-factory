@@ -32,6 +32,8 @@ npm run image -- <repo>
 npm run work -- <repo> <issue-number>
 ```
 
+Each run first updates itself: `git pull --ff-only` (so `main` of this repo is what runs; merging a PR is the deploy), then rebuilds `sandcastle:<repo>` (cached, so a second or so when nothing changed). It doesn't run `npm ci`: after a dependency change, run it once by hand.
+
 What happens:
 
 1. **Gate + claim** (fixed step, before the agent): the run stops unless the issue has `ready-for-agent` and no assignee. Then it assigns the token's owner and swaps `ready-for-agent` → `agent:working`.
