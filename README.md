@@ -15,7 +15,7 @@ CLAUDE_CODE_OAUTH_TOKEN=...      # from `claude setup-token`
 GH_TOKEN_<REPO>=...              # one fine-grained token per target repo, e.g. GH_TOKEN_VEEQO_PHP_SDK
 ```
 
-`CLAUDE_CODE_OAUTH_TOKEN` starts with `sk-ant-oat01-` and uses your Claude subscription. An API key (`sk-ant-api03-`) won't be picked up. Repo token permissions: Contents, Issues and Pull requests read/write.
+`CLAUDE_CODE_OAUTH_TOKEN` starts with `sk-ant-oat01-` and uses your Claude subscription. Use the token `claude setup-token` prints at the end, not the browser login code it asks for along the way. An API key (`sk-ant-api03-`) won't be picked up. Repo token permissions: Contents, Issues and Pull requests read/write.
 
 ## Add a target repo
 
