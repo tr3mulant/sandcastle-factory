@@ -1,0 +1,37 @@
+# sandcastle-factory
+
+Runs a coding agent on one GitHub issue of a dev's own repo, inside a disposable sandbox.
+
+## Language
+
+**Target Repo**:
+A GitHub repo, named `owner/repo`, that the factory runs an agent against.
+_Avoid_: project, target, client repo
+
+**Sandbox Image**:
+The container image an agent runs in for one Target Repo: a Base Image with the Factory Layer on top.
+_Avoid_: container, box
+
+**Base Image**:
+The part of the Sandbox Image that carries the Target Repo's toolchain, taken from an Override, the repo's devcontainer, or Detection.
+_Avoid_: stack image, runtime image
+
+**Factory Layer**:
+The part of the Sandbox Image every Target Repo shares: the agent user, its tools, and the agent itself.
+_Avoid_: agent layer, sandbox layer
+
+**Stack**:
+One supported language toolchain (PHP, Node, Python, Go) a Target Repo can use; a repo may use several.
+_Avoid_: language, framework, provider
+
+**Detection**:
+Working out a Target Repo's Stacks, versions and extensions from files the repo already declares.
+_Avoid_: auto-detect, sniffing
+
+**Override**:
+A dev's own per-repo settings, kept in the factory checkout and never in the Target Repo.
+_Avoid_: config, customization
+
+**Package List**:
+The extra system packages a Target Repo's Sandbox Image installs, kept with its Overrides and grown by the agent as it finds gaps.
+_Avoid_: extra packages, deps file
