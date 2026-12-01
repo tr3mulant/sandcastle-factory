@@ -1,17 +1,18 @@
 import { run, claudeCode } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { planRun } from "./run-plan.ts";
+import { mergePackageList, planRun, RUN_MOUNT, RUN_RECORD } from "./run-plan.ts";
 
-const plan = planRun(process.argv.slice(2), process.env, (path) => {
+function read(path: string) {
   try {
     return readFileSync(path, "utf8");
   } catch {
     return undefined;
   }
-});
+}
+const plan = planRun(process.argv.slice(2), process.env, read);
 if ("stop" in plan) {
   console.error(plan.stop);
   process.exit(1);
@@ -47,15 +48,26 @@ try {
   process.exit(1);
 }
 
+// The run's record of packages the agent added with add-package, starting empty.
+const runDir = resolve(plan.runDir);
+const record = `${runDir}/${RUN_RECORD}`;
+rmSync(runDir, { recursive: true, force: true });
+mkdirSync(runDir, { recursive: true });
+writeFileSync(record, "");
+
 await run({
   name: `${repo}#${issue}`,
   cwd: clone,
   // Tokens are passed explicitly: Sandcastle only forwards variables named in the target
   // repo's .sandcastle/.env, and we keep that file out of target repos.
-  sandbox: docker({ imageName: plan.imageName, env: { GH_TOKEN: plan.ghToken } }),
+  sandbox: docker({
+    imageName: plan.imageName,
+    env: { GH_TOKEN: plan.ghToken },
+    mounts: [{ hostPath: runDir, sandboxPath: RUN_MOUNT }],
+  }),
   agent: claudeCode("claude-opus-5-5", { env: { CLAUDE_CODE_OAUTH_TOKEN: plan.claudeToken } }),
   promptFile: "./prompts/work-issue.md",
-  promptArgs: { ISSUE_NUMBER: issue },
+  promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: `${RUN_MOUNT}/${RUN_RECORD}` },
   maxIterations: 1,
   // The agent commits on this branch, pushes it and opens a PR. main is protected: PRs only.
   // Sandcastle works in its own worktree, so the clone's working tree is never touched.
@@ -83,4 +95,12 @@ await run({
       ],
     },
   },
+}).finally(() => {
+  // Also after failed or blocked runs, so the next image keeps what this one was missing.
+  const merged = mergePackageList(read(plan.packageList) ?? "", read(record) ?? "");
+  for (const name of merged.rejected) console.error(`not added to Package List, not an apt package name: ${JSON.stringify(name)}`);
+  if (merged.added.length) {
+    writeFileSync(plan.packageList, merged.list);
+    console.log(`added to Package List: ${merged.added.join(" ")}`);
+  }
 });
