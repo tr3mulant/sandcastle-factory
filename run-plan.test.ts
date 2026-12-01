@@ -393,6 +393,98 @@ test("a Node-only repo doesn't copy Node in on top of its own FROM", () => {
   assert.doesNotMatch(plan(["acme/widget-api", "1"], env, nodeRepo({})).dockerfile, /COPY --from=node/);
 });
 
+const targetRepo = (files: Record<string, string>) => repoFiles(Object.fromEntries(Object.entries(files).map(([f, t]) => [repoFile(f), t])));
+const pyproject = (requires?: string) => `[project]\nname = "app"\n${requires ? `requires-python = "${requires}"\n` : ""}`;
+
+test("a uv repo gets python:<v>-slim-trixie with uv, from .python-version, and installs with uv sync", () => {
+  const p = plan(["acme/widget-api", "1"], env, targetRepo({ "pyproject.toml": pyproject(">=3.11"), "uv.lock": "", ".python-version": "3.13\n" }));
+  assert.equal(from(p), "FROM python:3.13-slim-trixie");
+  assert.equal(p.baseSource, "detected: python 3.13, uv");
+  assert.match(p.dockerfile, /^COPY --from=ghcr\.io\/astral-sh\/uv:0\.13 \/uv \/uvx \/usr\/local\/bin\/$/m);
+  assert.deepEqual(p.installCommands, ["uv sync --frozen"]);
+});
+
+test("a Poetry repo gets Poetry in the image and installs with poetry install", () => {
+  const p = plan(["acme/widget-api", "1"], env, targetRepo({ "pyproject.toml": pyproject(), "poetry.lock": "" }));
+  assert.equal(p.baseSource, "detected: python 3.15, poetry");
+  assert.match(p.dockerfile, /^RUN pip install --no-cache-dir poetry$/m);
+  assert.doesNotMatch(p.dockerfile, /astral-sh\/uv/);
+  assert.deepEqual(p.installCommands, ["poetry install"]);
+});
+
+test("a requirements.txt repo installs with pip, and a bare pyproject.toml installs nothing", () => {
+  const p = plan(["acme/widget-api", "1"], env, targetRepo({ "requirements.txt": "django\n" }));
+  assert.equal(p.baseSource, "detected: python 3.15, pip");
+  assert.doesNotMatch(p.dockerfile, /astral-sh\/uv|poetry/);
+  assert.deepEqual(p.installCommands, ["pip install -r requirements.txt"]);
+  assert.deepEqual(plan(["acme/widget-api", "1"], env, targetRepo({ "pyproject.toml": pyproject() })).installCommands, []);
+});
+
+test("maps requires-python to the lowest supported Python it allows", () => {
+  for (const [requires, version] of [[">=3.9", "3.11"], [">= 3.12, <4", "3.12"], ["~=3.13", "3.13"], ["==3.14.*", "3.14"], [">=3.11,!=3.11.*", "3.12"]]) {
+    assert.equal(from(plan(["acme/widget-api", "1"], env, targetRepo({ "pyproject.toml": pyproject(requires) }))), `FROM python:${version}-slim-trixie`, requires);
+  }
+});
+
+test("stops on a Python version no supported image matches, naming the Override path", () => {
+  for (const [files, source] of [
+    [{ "pyproject.toml": pyproject(">=3.11"), ".python-version": "3.9" }, '.python-version "3.9"'],
+    [{ "pyproject.toml": pyproject("<3.10") }, 'requires-python "<3.10"'],
+  ] as const) {
+    assert.deepEqual(planRun(["acme/widget-api", "1"], env, targetRepo(files)), {
+      stop: `no supported Python (3.11, 3.12, 3.13, 3.14, 3.15) matches ${source}: write a toolchain-only Dockerfile at .overrides/acme__widget-api/Dockerfile`,
+    });
+  }
+});
+
+const goMod = (directives: string) => `module example.com/app\n\n${directives}\n\nrequire golang.org/x/text v0.20.0\n`;
+
+test("a Go repo gets golang:<v>-trixie from go.mod and installs with go mod download", () => {
+  const p = plan(["acme/widget-api", "1"], env, targetRepo({ "go.mod": goMod("go 1.27.1") }));
+  assert.equal(from(p), "FROM golang:1.27-trixie");
+  assert.equal(p.baseSource, "detected: go 1.27");
+  assert.deepEqual(p.installCommands, ["go mod download"]);
+});
+
+test("takes the Go version from go.mod's toolchain, then go, as the lowest supported release at or above it", () => {
+  for (const [directives, tag] of [["go 1.22", "1.26"], ["go 1.26.0\ntoolchain go1.27.2", "1.27"], ["go 1.26", "1.26"]]) {
+    assert.equal(from(plan(["acme/widget-api", "1"], env, targetRepo({ "go.mod": goMod(directives) }))), `FROM golang:${tag}-trixie`, directives);
+  }
+});
+
+test("stops on a Go version newer than any supported image, naming the Override path", () => {
+  assert.deepEqual(planRun(["acme/widget-api", "1"], env, targetRepo({ "go.mod": goMod("go 1.28") })), {
+    stop: `no supported Go (1.26, 1.27) matches go.mod "1.28": write a toolchain-only Dockerfile at .overrides/acme__widget-api/Dockerfile`,
+  });
+});
+
+test("a Django + JS repo gets Python's FROM, Node copied in, and both installs", () => {
+  const p = plan(["acme/widget-api", "1"], env, nodeRepo({ "pyproject.toml": pyproject(">=3.12"), "uv.lock": "", "package-lock.json": "{}", ".nvmrc": "24" }));
+  assert.equal(p.baseSource, "detected: python 3.12, uv, node 24, npm");
+  assert.equal(from(p), "FROM python:3.12-slim-trixie");
+  assert.equal(p.dockerfile.match(/^FROM /gm)?.length, 1);
+  assert.doesNotMatch(p.dockerfile, /COPY --from=python/);
+  assert.match(p.dockerfile, /^COPY --from=node:24-trixie-slim \/usr\/local\/bin\/node \/usr\/local\/bin\/node$/m);
+  assert.deepEqual(p.installCommands, ["uv sync --frozen", "npm ci"]);
+});
+
+test("multi-stack priority is PHP > Python > Go > Node, each later Stack copied in", () => {
+  const p = plan(["acme/widget-api", "1"], env, nodeRepo({
+    "composer.json": composer({ require: { php: "^8.4" } }), "requirements.txt": "", ".python-version": "3.14", "go.mod": goMod("go 1.27"), "package-lock.json": "{}",
+  }));
+  assert.equal(p.baseSource, "detected: php 8.4, composer, python 3.14, pip, go 1.27, node 26, npm");
+  assert.equal(from(p), "FROM php:8.4-cli-trixie");
+  const copies = p.dockerfile.match(/^COPY --from=(python|golang|node):\S+ \/usr\/local\S*/gm);
+  assert.deepEqual(copies, [
+    "COPY --from=python:3.14-slim-trixie /usr/local",
+    "COPY --from=golang:1.27-trixie /usr/local/go",
+    "COPY --from=node:26-trixie-slim /usr/local/bin/node",
+    "COPY --from=node:26-trixie-slim /usr/local/lib/node_modules",
+  ]);
+  assert.match(p.dockerfile, /^ENV PATH="\/usr\/local\/go\/bin:\$PATH"$/m);
+  assert.deepEqual(p.installCommands, ["composer install --no-interaction", "pip install -r requirements.txt", "go mod download", "npm ci"]);
+});
+
 test("the install hook never fails, and leaves the output of a failed install for the prompt", () => {
   const dir = mkdtempSync(join(tmpdir(), "install-hook-"));
   execFileSync("sh", ["-c", installHook(["echo 'fine'", "true"], dir)]);

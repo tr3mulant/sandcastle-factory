@@ -223,6 +223,8 @@ export function planRun(
     dockerfile,
     installCommands: [
       repoRead("composer.json") !== undefined && "composer install --no-interaction",
+      pythonLockfile(repoRead)?.[2],
+      repoRead("go.mod") !== undefined && "go mod download",
       nodeLockfile(repoRead)?.[2],
     ].filter((c) => typeof c === "string"),
     packageList: `${overrides}/packages`,
@@ -250,8 +252,7 @@ type Requires = { require?: Record<string, string>; "require-dev"?: Record<strin
 type Stack = { summary: string; from: string; lines: string[]; copy?: string[] };
 type Detector = (read: (file: string) => string | undefined, overridePath: string) => Stack | { stop: string } | undefined;
 
-// Python and Go slot in between PHP and Node.
-const STACK_PRIORITY: Detector[] = [detectPhp, detectNode];
+const STACK_PRIORITY: Detector[] = [detectPhp, detectPython, detectGo, detectNode];
 
 function detectionBase([top, ...rest]: Stack[]): { baseSource: string; dockerfile: string } {
   const lines = [
@@ -290,6 +291,67 @@ function detectPhp(read: (file: string) => string | undefined, overridePath: str
     );
   }
   return { summary: `php ${php}, ${exts.length ? `ext ${exts.join(" ")}, ` : ""}composer`, from: `php:${php}-cli-trixie`, lines };
+}
+
+// Official python images (versions still maintained), oldest first.
+const PYTHON_VERSIONS = ["3.11", "3.12", "3.13", "3.14", "3.15"];
+
+// [lockfile, package manager, install], first match wins. A pyproject.toml alone installs nothing.
+const PYTHON_LOCKFILES = [
+  ["uv.lock", "uv", "uv sync --frozen"],
+  ["poetry.lock", "poetry", "poetry install"],
+  ["requirements.txt", "pip", "pip install -r requirements.txt"],
+] as const;
+
+const pythonLockfile = (read: (file: string) => string | undefined) => PYTHON_LOCKFILES.find(([f]) => read(f) !== undefined);
+
+function detectPython(read: (file: string) => string | undefined, overridePath: string): Stack | { stop: string } | undefined {
+  const pyproject = read("pyproject.toml");
+  if (pyproject === undefined && read("requirements.txt") === undefined) return;
+  // .python-version names one version; requires-python is a PEP 440 range. ponytail: a regex, not
+  // a TOML parser, and ~= reads as >= (Detection only wants the lowest allowed version anyway).
+  const file = read(".python-version")?.trim();
+  const declared = file ?? pyproject?.match(/^requires-python\s*=\s*["']([^"']*)["']/m)?.[1];
+  let python: string | undefined;
+  if (declared === undefined) python = PYTHON_VERSIONS.at(-1);
+  else if (file !== undefined) python = PYTHON_VERSIONS.find((v) => file.match(/^\d+\.\d+/)?.[0] === v);
+  else python = PYTHON_VERSIONS.find((v) => allows(declared.replace(/\s+/g, "").replaceAll("~=", ">="), v));
+  if (!python) {
+    return { stop: `no supported Python (${PYTHON_VERSIONS.join(", ")}) matches ${file === undefined ? "requires-python" : ".python-version"} "${declared}": write a toolchain-only Dockerfile at ${overridePath}` };
+  }
+  const pm = pythonLockfile(read)?.[1] ?? "pip";
+  const lines = [];
+  if (pm === "uv") lines.push("COPY --from=ghcr.io/astral-sh/uv:0.13 /uv /uvx /usr/local/bin/");
+  if (pm === "poetry") lines.push("RUN pip install --no-cache-dir poetry");
+  const image = `python:${python}-slim-trixie`;
+  return {
+    summary: `python ${python}, ${pm}`,
+    from: image,
+    // The official image keeps CPython, pip and their libraries under /usr/local, next to nothing else.
+    copy: [`COPY --from=${image} /usr/local /usr/local`, "RUN ldconfig"],
+    lines,
+  };
+}
+
+// Official golang images (releases still maintained), oldest first.
+const GO_VERSIONS = ["1.26", "1.27"];
+
+function detectGo(read: (file: string) => string | undefined, overridePath: string): Stack | { stop: string } | undefined {
+  const goMod = read("go.mod");
+  if (goMod === undefined) return;
+  // A minimum: newer Go builds older modules, so take the lowest supported release at or above it.
+  const declared = (goMod.match(/^toolchain\s+go(\d+\.\d+)/m) ?? goMod.match(/^go\s+(\d+\.\d+)/m))?.[1];
+  const go = declared === undefined ? GO_VERSIONS.at(-1) : GO_VERSIONS.find((v) => allows(`>=${declared}`, v));
+  if (!go) {
+    return { stop: `no supported Go (${GO_VERSIONS.join(", ")}) matches go.mod "${declared}": write a toolchain-only Dockerfile at ${overridePath}` };
+  }
+  const image = `golang:${go}-trixie`;
+  return {
+    summary: `go ${go}`,
+    from: image,
+    copy: [`COPY --from=${image} /usr/local/go /usr/local/go`, 'ENV PATH="/usr/local/go/bin:$PATH"'],
+    lines: [],
+  };
 }
 
 // Official node images (majors still maintained), oldest first.
@@ -375,8 +437,10 @@ function allows(constraint: string, line: string): boolean {
         const x = Number(a), y = Number(b ?? 0), z = Number(c ?? 0);
         const wild = (d?: string) => d !== undefined && /^[*xX]$/.test(d);
         const low = num(x, wild(b) ? 0 : y, wild(c) ? 0 : z);
-        if (wild(b)) return v >= num(x) && v < num(x + 1);
-        if (wild(c)) return v >= num(x, y) && v < num(x, y + 1);
+        if (wild(b) || wild(c)) {
+          const within = wild(b) ? v >= num(x) && v < num(x + 1) : v >= num(x, y) && v < num(x, y + 1);
+          return op === "!=" ? !within : within;
+        }
         if (op === "^") return v >= low && v < num(x + 1);
         if (op === "~") return v >= low && v < (c === undefined ? num(x + 1) : num(x, y + 1));
         return { ">=": v >= low, "<=": v <= low, ">": v > low, "<": v < low, "!=": v !== low }[op] ?? v === low;
