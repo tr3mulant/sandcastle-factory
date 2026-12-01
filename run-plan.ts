@@ -29,6 +29,15 @@ export type RunPlan = {
 
 export const RUN_MOUNT = "/home/agent/.factory-run";
 export const RUN_RECORD = "packages-added";
+export const INSTALL_FAILED = "install-failed";
+
+// The sandbox hook for the dependency installs. Always exits 0, so a failed install never stops
+// the run: on failure its output lands in <dir>/INSTALL_FAILED, which the prompt shows the agent.
+// The timeout stays under the hook's 600 s, so a hung install fails the same way.
+export function installHook(commands: string[], dir: string): string {
+  const quoted = `'${commands.join(" && ").replaceAll("'", `'\\''`)}'`;
+  return `timeout 570 sh -c ${quoted} > ${dir}/install.log 2>&1 || { echo "install exited with status $?" >> ${dir}/install.log; mv ${dir}/install.log ${dir}/${INSTALL_FAILED}; }; rm -f ${dir}/install.log; true`;
+}
 
 // The agent's only sudo: installs Debian packages by name and records the ones that weren't
 // already installed. A name must start with [a-z0-9] and be 2+ characters of [a-z0-9+.-], so no
