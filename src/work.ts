@@ -1,10 +1,10 @@
 import { run, claudeCode } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { installHook, mergePackageList, parseTarget, planRun, RUN_MOUNT, RUN_RECORD } from "./run-plan.ts";
+import { INSTALL_FAILED, installHook, mergePackageList, parseTarget, planRun, RUN_MOUNT, RUN_RECORD } from "./run-plan.ts";
 
 function read(path: string) {
   try {
@@ -106,7 +106,7 @@ await run({
   }),
   agent: claudeCode("claude-opus-5-5", { env: { CLAUDE_CODE_OAUTH_TOKEN: plan.claudeToken } }),
   promptFile: "./prompts/work-issue.md",
-  promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: `${RUN_MOUNT}/${RUN_RECORD}` },
+  promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: `${RUN_MOUNT}/${RUN_RECORD}`, INSTALL_FAILED: `${RUN_MOUNT}/${INSTALL_FAILED}` },
   maxIterations: 1,
   // The agent commits on this branch, pushes it and opens a PR. main is protected: PRs only.
   // Sandcastle works in its own worktree, so the clone's working tree is never touched.
@@ -134,7 +134,10 @@ await run({
   throw error;
 }).finally(() => {
   // Also after failed or blocked runs, so the next image keeps what this one was missing.
-  const merged = mergePackageList(read(plan.packageList) ?? "", read(record) ?? "");
+  // The agent can replace the record with a symlink (to a host file, /dev/zero, ...): read only a regular file.
+  const isFile = lstatSync(record, { throwIfNoEntry: false })?.isFile();
+  if (!isFile) console.error(`not merging ${record}: it isn't a regular file`);
+  const merged = mergePackageList(read(plan.packageList) ?? "", isFile ? read(record) ?? "" : "");
   for (const name of merged.rejected) console.error(`not added to Package List, not an apt package name: ${JSON.stringify(name)}`);
   if (merged.added.length) {
     writeFileSync(plan.packageList, merged.list);

@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installHook, mergePackageList, planRun, RUN_MOUNT, INSTALL_FAILED } from "../src/run-plan.ts";
+import { installHook, mergePackageList, planRun, RUN_MOUNT, RUN_RECORD, INSTALL_FAILED } from "../src/run-plan.ts";
 
 const env = { CLAUDE_CODE_OAUTH_TOKEN: "claude", GH_TOKEN_ACME__WIDGET_API: "gh" };
 const overrideBase = "FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y php-cli\n";
@@ -95,7 +95,7 @@ test("no package layer when the Package List is missing, empty or only comments"
 });
 
 test("stops on a Package List line that isn't an apt package name", () => {
-  for (const line of ["php-gd; rm -rf /", "$(id)", "a b", "-o", "Php"]) {
+  for (const line of ["php-gd; rm -rf /", "$(id)", "a b", "-o", "Php", "php-gd-"]) {
     assert.deepEqual(planRun(["acme/widget-api", "1"], env, withPackages(`git\n${line}\n`)), {
       stop: `.overrides/acme__widget-api/packages: not an apt package name: ${line}`,
     }, line);
@@ -134,9 +134,13 @@ test("Package List merge skips existing names and duplicates", () => {
 });
 
 test("Package List merge rejects anything that isn't an apt package name", () => {
-  const bad = ["php-gd; rm -rf /", "$(id)", "`id`", "a b", "-o", "Php", "../etc/passwd", "/usr/bin/x", "x", "# comment"];
+  const bad = ["php-gd; rm -rf /", "$(id)", "`id`", "a b", "-o", "Php", "../etc/passwd", "/usr/bin/x", "x", "# comment", "git-"];
   const merged = mergePackageList("git\n", ["", ...bad, "", "   "].join("\n"));
   assert.deepEqual(merged, { list: "git\n", added: [], rejected: bad });
+});
+
+test("a trailing - (which tells apt to remove) is rejected, a trailing + is not", () => {
+  assert.deepEqual(mergePackageList("", "g++\nlibstdc++-dev\nfoo-\n"), { list: "g++\nlibstdc++-dev\n", added: ["g++", "libstdc++-dev"], rejected: ["foo-"] });
 });
 
 test("Package List merge with an empty record leaves the list untouched", () => {
@@ -343,7 +347,7 @@ test("a Node repo installs by its lockfile, and skips the install with no lockfi
   for (const [lockfile, install] of [
     ["bun.lock", "bun install --frozen-lockfile"],
     ["pnpm-lock.yaml", "pnpm install --frozen-lockfile"],
-    ["yarn.lock", "yarn install --immutable"],
+    ["yarn.lock", "yarn install --frozen-lockfile"],
     ["package-lock.json", "npm ci"],
   ]) {
     assert.deepEqual(plan(["acme/widget-api", "1"], env, nodeRepo({ [lockfile]: "" })).installCommands, [install], lockfile);
@@ -485,14 +489,67 @@ test("multi-stack priority is PHP > Python > Go > Node, each later Stack copied 
   assert.deepEqual(p.installCommands, ["composer install --no-interaction", "pip install -r requirements.txt", "go mod download", "npm ci"]);
 });
 
-test("the install hook never fails, and leaves the output of a failed install for the prompt", () => {
+test("the install hook never fails, runs every install, and leaves each failure's output for the prompt", () => {
   const dir = mkdtempSync(join(tmpdir(), "install-hook-"));
   execFileSync("sh", ["-c", installHook(["echo 'fine'", "true"], dir)]);
   assert.deepEqual(readdirSync(dir), []);
-  execFileSync("sh", ["-c", installHook(["echo 'resolving deps'", "echo no such package >&2; exit 3", "echo never"], dir)]);
-  assert.equal(readFileSync(join(dir, INSTALL_FAILED), "utf8"), "resolving deps\nno such package\ninstall exited with status 3\n");
+  const failing = "echo 'resolving deps'; echo no such package >&2; exit 3";
+  execFileSync("sh", ["-c", installHook(["echo fine", failing, "touch ran-anyway", "exit 4"], dir)], { cwd: dir });
+  assert.equal(readFileSync(join(dir, INSTALL_FAILED), "utf8"), `resolving deps\nno such package\n${failing} exited with status 3\nexit 4 exited with status 4\n`);
+  assert.deepEqual(readdirSync(dir).sort(), [INSTALL_FAILED, "ran-anyway"]);
 });
 
-test("the prompt reads the install failure from where the hook leaves it", () => {
-  assert.ok(readFileSync("prompts/work-issue.md", "utf8").includes(`${RUN_MOUNT}/${INSTALL_FAILED}`));
+// add-package as the Factory Layer writes it, with its record moved into dir so it runs on the host.
+function addPackage(dir: string, args: string[], env: NodeJS.ProcessEnv = process.env) {
+  const script = plan(["acme/widget-api", "1"]).dockerfile.match(/<<'EOF' \/usr\/local\/bin\/add-package\n([\s\S]*?)^EOF$/m)![1];
+  writeFileSync(join(dir, "add-package"), script.replaceAll(RUN_MOUNT, dir));
+  try {
+    execFileSync("sh", [join(dir, "add-package"), ...args], { env, stdio: "pipe" });
+    return { status: 0, stderr: "" };
+  } catch (e) {
+    const { status, stderr } = e as { status: number; stderr: Buffer };
+    return { status, stderr: stderr.toString() };
+  }
+}
+
+test("add-package rejects a trailing - (apt would remove the package)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "add-package-"));
+  assert.deepEqual(addPackage(dir, ["curl-"]), { status: 2, stderr: "add-package: not an apt package name: curl-\n" });
+});
+
+test("add-package never runs apt from the caller's PATH", () => {
+  const dir = mkdtempSync(join(tmpdir(), "add-package-"));
+  mkdirSync(join(dir, "bin"));
+  for (const tool of ["apt-get", "dpkg-query", "runuser"]) {
+    writeFileSync(join(dir, "bin", tool), `#!/bin/sh\ntouch ${dir}/hijacked\n`, { mode: 0o755 });
+  }
+  addPackage(dir, ["curl"], { PATH: `${dir}/bin:${process.env.PATH}` });
+  assert.ok(!readdirSync(dir).includes("hijacked"));
+});
+
+test("add-package refuses a record that is a symlink", () => {
+  const dir = mkdtempSync(join(tmpdir(), "add-package-"));
+  writeFileSync(join(dir, "target"), "");
+  symlinkSync(join(dir, "target"), join(dir, RUN_RECORD));
+  const result = addPackage(dir, ["curl"]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /isn't a regular file/);
+});
+
+test("the Run Plan's installs come from the detected Stacks, in priority order", () => {
+  assert.deepEqual(plan(["acme/widget-api", "1"], env, nodeRepo({ "go.mod": goMod("go 1.27"), "package-lock.json": "{}" })).installCommands, ["go mod download", "npm ci"]);
+});
+
+test("Yarn classic installs with --frozen-lockfile, Yarn 2+ with --immutable", () => {
+  const berry = "__metadata:\n  version: 8\n";
+  const classic = "# yarn lockfile v1\n";
+  for (const [lock, pkg, install] of [
+    [classic, {}, "yarn install --frozen-lockfile"],
+    [berry, {}, "yarn install --immutable"],
+    [berry, { packageManager: "yarn@1.22.22" }, "yarn install --frozen-lockfile"],
+    [classic, { packageManager: "yarn@4.5.0" }, "yarn install --immutable"],
+    [classic, { packageManager: "pnpm@9.0.0" }, "yarn install --frozen-lockfile"],
+  ] as const) {
+    assert.deepEqual(plan(["acme/widget-api", "1"], env, nodeRepo({ "yarn.lock": lock }, pkg)).installCommands, [install], JSON.stringify([lock, pkg]));
+  }
 });
