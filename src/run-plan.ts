@@ -31,33 +31,41 @@ export const RUN_MOUNT = "/home/agent/.factory-run";
 export const RUN_RECORD = "packages-added";
 export const INSTALL_FAILED = "install-failed";
 
-// The sandbox hook for the dependency installs. Always exits 0, so a failed install never stops
-// the run: on failure its output lands in <dir>/INSTALL_FAILED, which the prompt shows the agent.
-// The timeout stays under the hook's 600 s, so a hung install fails the same way.
+// The sandbox hook for the dependency installs. Runs every one and always exits 0, so a failed
+// install never stops the run: each failure's output lands in <dir>/INSTALL_FAILED, which the
+// prompt shows the agent. The timeout stays under the hook's 600 s, so a hung install fails too.
 export function installHook(commands: string[], dir: string): string {
-  const quoted = `'${commands.join(" && ").replaceAll("'", `'\\''`)}'`;
-  return `timeout 570 sh -c ${quoted} > ${dir}/install.log 2>&1 || { echo "install exited with status $?" >> ${dir}/install.log; mv ${dir}/install.log ${dir}/${INSTALL_FAILED}; }; rm -f ${dir}/install.log; true`;
+  const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+  const each = `d=$1; shift; for c; do sh -c "$c" > "$d/install.log" 2>&1 || { s=$?; cat "$d/install.log"; printf '%s exited with status %s\\n' "$c" "$s"; } >> "$d/${INSTALL_FAILED}"; done`;
+  return `timeout 570 sh -c ${quote(each)} sh ${dir} ${commands.map(quote).join(" ")} || echo "install exited with status $?" >> ${dir}/${INSTALL_FAILED}; rm -f ${dir}/install.log; true`;
 }
 
 // The agent's only sudo: installs Debian packages by name and records the ones that weren't
-// already installed. A name must start with [a-z0-9] and be 2+ characters of [a-z0-9+.-], so no
-// option, path or shell character ever reaches apt.
+// already installed. A name must start with [a-z0-9] and be 2+ characters of [a-z0-9+.-], not
+// ending in "-" (apt reads "foo-" as remove foo), so no option, path or shell character ever
+// reaches apt. A fixed PATH, since sudo may pass the agent's on; the record, which the agent can
+// swap for a symlink, is appended to as the agent, never as root.
 const ADD_PACKAGE = `#!/bin/sh
 set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export DEBIAN_FRONTEND=noninteractive
+record=${RUN_MOUNT}/${RUN_RECORD}
 [ $# -gt 0 ] || { echo "usage: sudo add-package <package>..." >&2; exit 2; }
 for p in "$@"; do
   case $p in
-    ?|[!a-z0-9]*|*[!a-z0-9+.-]*) echo "add-package: not an apt package name: $p" >&2; exit 2 ;;
+    ?|[!a-z0-9]*|*[!a-z0-9+.-]*|*-) echo "add-package: not an apt package name: $p" >&2; exit 2 ;;
   esac
 done
+if [ -L "$record" ] || { [ -e "$record" ] && [ ! -f "$record" ]; }; then
+  echo "add-package: $record isn't a regular file" >&2; exit 1
+fi
 apt-get update -qq || exit 1
 status=0
 for p in "$@"; do
   if dpkg-query -W -f='\${Status}' -- "$p" 2>/dev/null | grep -qx 'install ok installed'; then
     echo "add-package: $p is already installed"
   elif apt-get install -y -- "$p"; then
-    printf '%s\\n' "$p" >> ${RUN_MOUNT}/${RUN_RECORD}
+    printf '%s\\n' "$p" | runuser -u agent -- tee -a "$record" >/dev/null
   else
     status=1
   fi
@@ -105,7 +113,7 @@ ENTRYPOINT ["sleep", "infinity"]
 // The Factory Layer, plus one apt install layer from the dev's Package List (one name per line,
 // blank lines and # comments ignored) on top of any Base Image. Names end up in a RUN line, so
 // anything that isn't a Debian package name stops the run.
-const APT_NAME = /^[a-z0-9][a-z0-9+.-]+$/;
+const APT_NAME = /^[a-z0-9][a-z0-9+.-]*[a-z0-9+.]$/;
 const listNames = (text: string) => text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
 
 function buildDockerfile(base: string, packagesPath: string, packages = ""): string | { stop: string } {
@@ -126,7 +134,10 @@ export function mergePackageList(list: string, record: string): { list: string; 
   const rejected: string[] = [];
   for (const name of record.split("\n").map((l) => l.trim()).filter(Boolean)) {
     if (!APT_NAME.test(name)) rejected.push(name);
-    else if (!known.has(name)) known.add(name), added.push(name);
+    else if (!known.has(name)) {
+      known.add(name);
+      added.push(name);
+    }
   }
   if (!added.length) return { list, added, rejected };
   return { list: `${list}${list && !list.endsWith("\n") ? "\n" : ""}${added.join("\n")}\n`, added, rejected };
@@ -162,51 +173,33 @@ export function parseTarget(
   return { repo, issue, fresh, tag, ghToken, claudeToken, clonePath: `.repos/${owner}/${name}` };
 }
 
+// One file's text, or undefined when it doesn't exist.
+type Reader = (file: string) => string | undefined;
+type Base = { dockerfile: string; baseSource: string; devcontainer?: RunPlan["devcontainer"] };
+
+const toolchainOnly = (overridePath: string) => `write a toolchain-only Dockerfile at ${overridePath}`;
+
 // read() sees the factory checkout; the Target Repo's files are under clonePath.
 export function planRun(
   args: readonly string[],
   env: Record<string, string | undefined>,
-  read: (path: string) => string | undefined,
+  read: Reader,
 ): RunPlan | { stop: string } {
   const target = parseTarget(args, env);
   if ("stop" in target) return target;
   const { repo, issue, fresh, tag, ghToken, claudeToken, clonePath } = target;
   const overrides = `.overrides/${tag}`;
-  let base = read(`${overrides}/Dockerfile`);
-  let baseSource = "using override Dockerfile";
-  let devcontainer: RunPlan["devcontainer"];
-  if (base === undefined && read(`${overrides}/skip-devcontainer`) === undefined) {
-    for (const config of [".devcontainer/devcontainer.json", ".devcontainer.json"]) {
-      const text = read(`${clonePath}/${config}`);
-      if (text === undefined) continue;
-      let json: { dockerComposeFile?: unknown };
-      try {
-        json = parseJsonc(text) as typeof json;
-      } catch {
-        return { stop: `${config} in ${repo} isn't valid JSON(C)` };
-      }
-      if (json?.dockerComposeFile !== undefined) break; // compose devcontainers aren't supported
-      devcontainer = { config, image: `sandcastle-base:${tag}` };
-      base = `FROM ${devcontainer.image}`;
-      baseSource = `using devcontainer ${config}`;
-      break;
-    }
-  }
-  const repoRead = (file: string) => read(`${clonePath}/${file}`);
-  if (base === undefined) {
-    const stacks: Stack[] = [];
-    for (const detect of STACK_PRIORITY) {
-      const stack = detect(repoRead, `${overrides}/Dockerfile`);
-      if (stack && "stop" in stack) return stack;
-      if (stack) stacks.push(stack);
-    }
-    if (stacks.length) ({ baseSource, dockerfile: base } = detectionBase(stacks));
-  }
-  if (base === undefined) {
-    return { stop: `no Base Image for ${repo}: write a toolchain-only Dockerfile at ${overrides}/Dockerfile` };
-  }
+  const overridePath = `${overrides}/Dockerfile`;
+  // Detection runs under every Base Image: its installs always apply, its stops only when it is the base.
+  const detected = STACK_PRIORITY.map((detect) => detect((file) => read(`${clonePath}/${file}`), overridePath)).filter((d) => d !== undefined);
+  const override = read(overridePath);
+  const skipDevcontainer = read(`${overrides}/skip-devcontainer`) !== undefined;
+  const base: Base | { stop: string } = override !== undefined
+    ? { dockerfile: override, baseSource: "using override Dockerfile" }
+    : (skipDevcontainer ? undefined : devcontainerBase(repo, tag, clonePath, read)) ?? detectionBase(repo, overridePath, detected);
+  if ("stop" in base) return base;
   // Every Base Image (Override, devcontainer or Detection) goes through buildDockerfile.
-  const dockerfile = buildDockerfile(base, `${overrides}/packages`, read(`${overrides}/packages`));
+  const dockerfile = buildDockerfile(base.dockerfile, `${overrides}/packages`, read(`${overrides}/packages`));
   if (typeof dockerfile !== "string") return dockerfile;
   return {
     repo,
@@ -217,20 +210,32 @@ export function planRun(
     imageName: `sandcastle:${tag}`,
     ghToken,
     claudeToken,
-    baseSource,
-    devcontainer,
+    baseSource: base.baseSource,
+    devcontainer: base.devcontainer,
     buildContext: overrides,
     dockerfile,
-    installCommands: [
-      repoRead("composer.json") !== undefined && "composer install --no-interaction",
-      pythonLockfile(repoRead)?.[2],
-      repoRead("go.mod") !== undefined && "go mod download",
-      nodeLockfile(repoRead)?.[2],
-    ].filter((c) => typeof c === "string"),
+    installCommands: detected.flatMap((d) => d.install ?? []),
     packageList: `${overrides}/packages`,
     runDir: `${overrides}/.run`,
     claimGate: `if ([.labels[].name] | index("ready-for-agent")) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ready-for-agent, or is already assigned") end`,
   };
+}
+
+// The Target Repo's first non-compose devcontainer, if any (compose devcontainers aren't supported).
+function devcontainerBase(repo: string, tag: string, clonePath: string, read: Reader): Base | { stop: string } | undefined {
+  for (const config of [".devcontainer/devcontainer.json", ".devcontainer.json"]) {
+    const text = read(`${clonePath}/${config}`);
+    if (text === undefined) continue;
+    let json: { dockerComposeFile?: unknown };
+    try {
+      json = parseJsonc(text) as typeof json;
+    } catch {
+      return { stop: `${config} in ${repo} isn't valid JSON(C)` };
+    }
+    if (json?.dockerComposeFile !== undefined) return;
+    const image = `sandcastle-base:${tag}`;
+    return { dockerfile: `FROM ${image}`, baseSource: `using devcontainer ${config}`, devcontainer: { config, image } };
+  }
 }
 
 // Official php images, oldest first. Detection picks the lowest one require.php allows.
@@ -249,31 +254,41 @@ type Requires = { require?: Record<string, string>; "require-dev"?: Record<strin
 
 // One detected Stack. The first in STACK_PRIORITY gives the FROM and runs its lines; every other
 // Stack comes in through copy (a multi-stage COPY --from its official image), then its lines.
-type Stack = { summary: string; from: string; lines: string[]; copy?: string[] };
-type Detector = (read: (file: string) => string | undefined, overridePath: string) => Stack | { stop: string } | undefined;
+// install is its dependency install, if any; a stop keeps it, since an Override can still run it.
+type Stack = { summary: string; from: string; lines: string[]; copy?: string[]; install?: string };
+type Detected = Stack | { stop: string; install?: string };
+type Detector = (read: Reader, overridePath: string) => Detected | undefined;
 
 const STACK_PRIORITY: Detector[] = [detectPhp, detectPython, detectGo, detectNode];
 
-function detectionBase([top, ...rest]: Stack[]): { baseSource: string; dockerfile: string } {
+function detectionBase(repo: string, overridePath: string, detected: Detected[]): Base | { stop: string } {
+  const stacks: Stack[] = [];
+  for (const d of detected) {
+    if ("stop" in d) return { stop: d.stop };
+    stacks.push(d);
+  }
+  if (!stacks.length) return { stop: `no Base Image for ${repo}: ${toolchainOnly(overridePath)}` };
+  const [top, ...rest] = stacks;
   const lines = [
     `FROM ${top.from}`,
     `RUN apt-get update && apt-get install -y --no-install-recommends ${SYSTEM_LIBRARIES.join(" ")} && rm -rf /var/lib/apt/lists/*`,
     ...top.lines,
     ...rest.flatMap((s) => [...(s.copy ?? []), ...s.lines]),
   ];
-  return { baseSource: `detected: ${[top, ...rest].map((s) => s.summary).join(", ")}`, dockerfile: `${lines.join("\n")}\n` };
+  return { baseSource: `detected: ${stacks.map((s) => s.summary).join(", ")}`, dockerfile: `${lines.join("\n")}\n` };
 }
 
-function detectPhp(read: (file: string) => string | undefined, overridePath: string): Stack | { stop: string } | undefined {
+function detectPhp(read: Reader, overridePath: string): Detected | undefined {
   const composerJson = read("composer.json");
   if (composerJson === undefined) return;
+  const install = "composer install --no-interaction";
   const composerLock = read("composer.lock");
   let json: Requires, lock: { packages?: Requires[]; "packages-dev"?: Requires[]; platform?: object; "platform-dev"?: object };
   try {
     json = JSON.parse(composerJson);
     lock = composerLock === undefined ? {} : JSON.parse(composerLock);
   } catch {
-    return { stop: `can't parse composer.json or composer.lock: fix it, or write a toolchain-only Dockerfile at ${overridePath}` };
+    return { stop: `can't parse composer.json or composer.lock: fix it, or ${toolchainOnly(overridePath)}`, install };
   }
   const declared = [json.require, json["require-dev"], lock.platform, lock["platform-dev"],
     ...[...(lock.packages ?? []), ...(lock["packages-dev"] ?? [])].map((p) => p.require)];
@@ -281,7 +296,7 @@ function detectPhp(read: (file: string) => string | undefined, overridePath: str
   const constraint = json.require?.php;
   const php = constraint === undefined ? PHP_VERSIONS.at(-1) : PHP_VERSIONS.find((v) => allows(constraint, v));
   if (!php) {
-    return { stop: `no supported PHP (${PHP_VERSIONS.join(", ")}) matches require.php "${constraint}": write a toolchain-only Dockerfile at ${overridePath}` };
+    return { stop: `no supported PHP (${PHP_VERSIONS.join(", ")}) matches require.php "${constraint}": ${toolchainOnly(overridePath)}`, install };
   }
   const lines = ["COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"];
   if (exts.length) {
@@ -290,24 +305,24 @@ function detectPhp(read: (file: string) => string | undefined, overridePath: str
       `RUN install-php-extensions ${exts.join(" ")}`,
     );
   }
-  return { summary: `php ${php}, ${exts.length ? `ext ${exts.join(" ")}, ` : ""}composer`, from: `php:${php}-cli-trixie`, lines };
+  return { summary: `php ${php}, ${exts.length ? `ext ${exts.join(" ")}, ` : ""}composer`, from: `php:${php}-cli-trixie`, lines, install };
 }
 
 // Official python images (versions still maintained), oldest first.
 const PYTHON_VERSIONS = ["3.11", "3.12", "3.13", "3.14", "3.15"];
 
-// [lockfile, package manager, install], first match wins. A pyproject.toml alone installs nothing.
+// First match wins. A pyproject.toml alone installs nothing.
 const PYTHON_LOCKFILES = [
-  ["uv.lock", "uv", "uv sync --frozen"],
-  ["poetry.lock", "poetry", "poetry install"],
-  ["requirements.txt", "pip", "pip install -r requirements.txt"],
-] as const;
+  { file: "uv.lock", pm: "uv", install: "uv sync --frozen" },
+  { file: "poetry.lock", pm: "poetry", install: "poetry install" },
+  { file: "requirements.txt", pm: "pip", install: "pip install -r requirements.txt" },
+];
 
-const pythonLockfile = (read: (file: string) => string | undefined) => PYTHON_LOCKFILES.find(([f]) => read(f) !== undefined);
-
-function detectPython(read: (file: string) => string | undefined, overridePath: string): Stack | { stop: string } | undefined {
+function detectPython(read: Reader, overridePath: string): Detected | undefined {
   const pyproject = read("pyproject.toml");
   if (pyproject === undefined && read("requirements.txt") === undefined) return;
+  const lockfile = PYTHON_LOCKFILES.find((l) => read(l.file) !== undefined);
+  const install = lockfile?.install;
   // .python-version names one version; requires-python is a PEP 440 range. ponytail: a regex, not
   // a TOML parser, and ~= reads as >= (Detection only wants the lowest allowed version anyway).
   const file = read(".python-version")?.trim();
@@ -317,9 +332,9 @@ function detectPython(read: (file: string) => string | undefined, overridePath: 
   else if (file !== undefined) python = PYTHON_VERSIONS.find((v) => file.match(/^\d+\.\d+/)?.[0] === v);
   else python = PYTHON_VERSIONS.find((v) => allows(declared.replace(/\s+/g, "").replaceAll("~=", ">="), v));
   if (!python) {
-    return { stop: `no supported Python (${PYTHON_VERSIONS.join(", ")}) matches ${file === undefined ? "requires-python" : ".python-version"} "${declared}": write a toolchain-only Dockerfile at ${overridePath}` };
+    return { stop: `no supported Python (${PYTHON_VERSIONS.join(", ")}) matches ${file === undefined ? "requires-python" : ".python-version"} "${declared}": ${toolchainOnly(overridePath)}`, install };
   }
-  const pm = pythonLockfile(read)?.[1] ?? "pip";
+  const pm = lockfile?.pm ?? "pip";
   const lines = [];
   if (pm === "uv") lines.push("COPY --from=ghcr.io/astral-sh/uv:0.13 /uv /uvx /usr/local/bin/");
   if (pm === "poetry") lines.push("RUN pip install --no-cache-dir poetry");
@@ -330,20 +345,22 @@ function detectPython(read: (file: string) => string | undefined, overridePath: 
     // The official image keeps CPython, pip and their libraries under /usr/local, next to nothing else.
     copy: [`COPY --from=${image} /usr/local /usr/local`, "RUN ldconfig"],
     lines,
+    install,
   };
 }
 
 // Official golang images (releases still maintained), oldest first.
 const GO_VERSIONS = ["1.26", "1.27"];
 
-function detectGo(read: (file: string) => string | undefined, overridePath: string): Stack | { stop: string } | undefined {
+function detectGo(read: Reader, overridePath: string): Detected | undefined {
   const goMod = read("go.mod");
   if (goMod === undefined) return;
+  const install = "go mod download";
   // A minimum: newer Go builds older modules, so take the lowest supported release at or above it.
   const declared = (goMod.match(/^toolchain\s+go(\d+\.\d+)/m) ?? goMod.match(/^go\s+(\d+\.\d+)/m))?.[1];
   const go = declared === undefined ? GO_VERSIONS.at(-1) : GO_VERSIONS.find((v) => allows(`>=${declared}`, v));
   if (!go) {
-    return { stop: `no supported Go (${GO_VERSIONS.join(", ")}) matches go.mod "${declared}": write a toolchain-only Dockerfile at ${overridePath}` };
+    return { stop: `no supported Go (${GO_VERSIONS.join(", ")}) matches go.mod "${declared}": ${toolchainOnly(overridePath)}`, install };
   }
   const image = `golang:${go}-trixie`;
   return {
@@ -351,35 +368,45 @@ function detectGo(read: (file: string) => string | undefined, overridePath: stri
     from: image,
     copy: [`COPY --from=${image} /usr/local/go /usr/local/go`, 'ENV PATH="/usr/local/go/bin:$PATH"'],
     lines: [],
+    install,
   };
 }
 
 // Official node images (majors still maintained), oldest first.
 const NODE_VERSIONS = ["22", "24", "26"];
 
-// [lockfile, package manager, install], first match wins. No lockfile: no install, so the
-// factory never creates a lockfile the agent might commit.
+// First match wins. No lockfile: no install, so the factory never creates a lockfile the agent
+// might commit. Yarn's install depends on its major; see nodeInstall.
 const NODE_LOCKFILES = [
-  ["bun.lock", "bun", "bun install --frozen-lockfile"],
-  ["bun.lockb", "bun", "bun install --frozen-lockfile"],
-  ["pnpm-lock.yaml", "pnpm", "pnpm install --frozen-lockfile"],
-  ["yarn.lock", "yarn", "yarn install --immutable"],
-  ["package-lock.json", "npm", "npm ci"],
-  ["npm-shrinkwrap.json", "npm", "npm ci"],
-] as const;
+  { file: "bun.lock", pm: "bun", install: "bun install --frozen-lockfile" },
+  { file: "bun.lockb", pm: "bun", install: "bun install --frozen-lockfile" },
+  { file: "pnpm-lock.yaml", pm: "pnpm", install: "pnpm install --frozen-lockfile" },
+  { file: "yarn.lock", pm: "yarn", install: "yarn install --immutable" },
+  { file: "package-lock.json", pm: "npm", install: "npm ci" },
+  { file: "npm-shrinkwrap.json", pm: "npm", install: "npm ci" },
+];
 
-const nodeLockfile = (read: (file: string) => string | undefined) =>
-  read("package.json") === undefined ? undefined : NODE_LOCKFILES.find(([f]) => read(f) !== undefined);
+// Yarn 1 ignores --immutable (and may rewrite yarn.lock), so it gets --frozen-lockfile. It is
+// Yarn 1 when packageManager says yarn@1, or, with no Yarn packageManager, when yarn.lock lacks
+// the __metadata: block every Yarn 2+ lockfile has.
+function nodeInstall(read: Reader, lockfile: (typeof NODE_LOCKFILES)[number] | undefined, packageManager?: string) {
+  if (lockfile?.pm !== "yarn") return lockfile?.install;
+  const yarn = packageManager?.match(/^yarn@(\d+)\./)?.[1];
+  const classic = yarn === undefined ? !read("yarn.lock")!.includes("__metadata:") : yarn === "1";
+  return classic ? "yarn install --frozen-lockfile" : lockfile.install;
+}
 
-function detectNode(read: (file: string) => string | undefined, overridePath: string): Stack | { stop: string } | undefined {
+function detectNode(read: Reader, overridePath: string): Detected | undefined {
   const packageJson = read("package.json");
   if (packageJson === undefined) return;
+  const lockfile = NODE_LOCKFILES.find((l) => read(l.file) !== undefined);
   let pkg: { engines?: { node?: string }; packageManager?: string };
   try {
     pkg = JSON.parse(packageJson);
   } catch {
-    return { stop: `can't parse package.json: fix it, or write a toolchain-only Dockerfile at ${overridePath}` };
+    return { stop: `can't parse package.json: fix it, or ${toolchainOnly(overridePath)}`, install: nodeInstall(read, lockfile) };
   }
+  const install = nodeInstall(read, lockfile, pkg.packageManager);
   // A version file names one version (or an alias); engines.node is a range.
   const file = [".nvmrc", ".node-version"].find((f) => read(f) !== undefined);
   const declared = file ? read(file)!.trim() : pkg.engines?.node;
@@ -388,15 +415,15 @@ function detectNode(read: (file: string) => string | undefined, overridePath: st
   else if (file) node = NODE_VERSIONS.find((v) => declared.replace(/^v/, "").split(".")[0] === v);
   else node = NODE_VERSIONS.find((v) => allows(declared, v));
   if (!node) {
-    return { stop: `no supported Node (${NODE_VERSIONS.join(", ")}) matches ${file ?? "engines.node"} "${declared}": write a toolchain-only Dockerfile at ${overridePath}` };
+    return { stop: `no supported Node (${NODE_VERSIONS.join(", ")}) matches ${file ?? "engines.node"} "${declared}": ${toolchainOnly(overridePath)}`, install };
   }
   // packageManager ends up in a RUN line, so only a plain name@version (+hash) gets through.
   const field = pkg.packageManager;
   const [, fieldName, fieldVersion] = field?.match(/^(npm|pnpm|yarn|bun)@([\w.+-]+)$/) ?? [];
   if (field !== undefined && !fieldName) {
-    return { stop: `package.json packageManager "${field}" isn't <npm|pnpm|yarn|bun>@<version>: fix it, or write a toolchain-only Dockerfile at ${overridePath}` };
+    return { stop: `package.json packageManager "${field}" isn't <npm|pnpm|yarn|bun>@<version>: fix it, or ${toolchainOnly(overridePath)}`, install };
   }
-  const pm = nodeLockfile(read)?.[1] ?? fieldName ?? "npm";
+  const pm = lockfile?.pm ?? fieldName ?? "npm";
   const version = pm === fieldName ? fieldVersion : undefined;
   const lines = [];
   if (pm === "bun") lines.push("COPY --from=oven/bun:1-slim /usr/local/bin/bun /usr/local/bin/bun");
@@ -418,11 +445,14 @@ function detectNode(read: (file: string) => string | undefined, overridePath: st
       "RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx",
     ],
     lines,
+    install,
   };
 }
 
 // Whether some release of an x.y (or bare x) line satisfies a Composer or npm constraint: "||" or
-// "|" between alternatives, spaces or commas between ANDed terms. ponytail: no hyphen ranges ("8.2 - 8.4").
+// "|" between alternatives, spaces or commas between ANDed terms. ponytail: no hyphen ranges ("8.2 - 8.4"),
+// and it brute-forces minors and patches 0-99 (up to 10,000 versions per line), so x.100+ never
+// matches; compare ranges directly if a toolchain gets there.
 function allows(constraint: string, line: string): boolean {
   const [maj, min]: (number | undefined)[] = line.split(".").map(Number);
   const num = (a: number, b = 0, c = 0) => a * 1e6 + b * 1e3 + c;
