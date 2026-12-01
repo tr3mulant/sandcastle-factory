@@ -192,11 +192,15 @@ export function planRun(
       break;
     }
   }
-  const composerJson = read(`${clonePath}/composer.json`);
-  if (base === undefined && composerJson !== undefined) {
-    const detected = detectPhp(composerJson, read(`${clonePath}/composer.lock`), `${overrides}/Dockerfile`);
-    if ("stop" in detected) return detected;
-    ({ baseSource, dockerfile: base } = detected);
+  const repoRead = (file: string) => read(`${clonePath}/${file}`);
+  if (base === undefined) {
+    const stacks: Stack[] = [];
+    for (const detect of STACK_PRIORITY) {
+      const stack = detect(repoRead, `${overrides}/Dockerfile`);
+      if (stack && "stop" in stack) return stack;
+      if (stack) stacks.push(stack);
+    }
+    if (stacks.length) ({ baseSource, dockerfile: base } = detectionBase(stacks));
   }
   if (base === undefined) {
     return { stop: `no Base Image for ${repo}: write a toolchain-only Dockerfile at ${overrides}/Dockerfile` };
@@ -217,7 +221,10 @@ export function planRun(
     devcontainer,
     buildContext: overrides,
     dockerfile,
-    installCommands: composerJson === undefined ? [] : ["composer install --no-interaction"],
+    installCommands: [
+      repoRead("composer.json") !== undefined && "composer install --no-interaction",
+      nodeLockfile(repoRead)?.[2],
+    ].filter((c) => typeof c === "string"),
     packageList: `${overrides}/packages`,
     runDir: `${overrides}/.run`,
     claimGate: `if ([.labels[].name] | index("ready-for-agent")) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ready-for-agent, or is already assigned") end`,
@@ -238,7 +245,28 @@ const SYSTEM_LIBRARIES = [
 
 type Requires = { require?: Record<string, string>; "require-dev"?: Record<string, string> };
 
-function detectPhp(composerJson: string, composerLock: string | undefined, overridePath: string): { baseSource: string; dockerfile: string } | { stop: string } {
+// One detected Stack. The first in STACK_PRIORITY gives the FROM and runs its lines; every other
+// Stack comes in through copy (a multi-stage COPY --from its official image), then its lines.
+type Stack = { summary: string; from: string; lines: string[]; copy?: string[] };
+type Detector = (read: (file: string) => string | undefined, overridePath: string) => Stack | { stop: string } | undefined;
+
+// Python and Go slot in between PHP and Node.
+const STACK_PRIORITY: Detector[] = [detectPhp, detectNode];
+
+function detectionBase([top, ...rest]: Stack[]): { baseSource: string; dockerfile: string } {
+  const lines = [
+    `FROM ${top.from}`,
+    `RUN apt-get update && apt-get install -y --no-install-recommends ${SYSTEM_LIBRARIES.join(" ")} && rm -rf /var/lib/apt/lists/*`,
+    ...top.lines,
+    ...rest.flatMap((s) => [...(s.copy ?? []), ...s.lines]),
+  ];
+  return { baseSource: `detected: ${[top, ...rest].map((s) => s.summary).join(", ")}`, dockerfile: `${lines.join("\n")}\n` };
+}
+
+function detectPhp(read: (file: string) => string | undefined, overridePath: string): Stack | { stop: string } | undefined {
+  const composerJson = read("composer.json");
+  if (composerJson === undefined) return;
+  const composerLock = read("composer.lock");
   let json: Requires, lock: { packages?: Requires[]; "packages-dev"?: Requires[]; platform?: object; "platform-dev"?: object };
   try {
     json = JSON.parse(composerJson);
@@ -254,39 +282,101 @@ function detectPhp(composerJson: string, composerLock: string | undefined, overr
   if (!php) {
     return { stop: `no supported PHP (${PHP_VERSIONS.join(", ")}) matches require.php "${constraint}": write a toolchain-only Dockerfile at ${overridePath}` };
   }
-  const lines = [
-    `FROM php:${php}-cli-trixie`,
-    `RUN apt-get update && apt-get install -y --no-install-recommends ${SYSTEM_LIBRARIES.join(" ")} && rm -rf /var/lib/apt/lists/*`,
-    "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer",
-  ];
+  const lines = ["COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"];
   if (exts.length) {
     lines.push(
       "COPY --from=mlocati/php-extension-installer:2 /usr/bin/install-php-extensions /usr/local/bin/",
       `RUN install-php-extensions ${exts.join(" ")}`,
     );
   }
+  return { summary: `php ${php}, ${exts.length ? `ext ${exts.join(" ")}, ` : ""}composer`, from: `php:${php}-cli-trixie`, lines };
+}
+
+// Official node images (majors still maintained), oldest first.
+const NODE_VERSIONS = ["22", "24", "26"];
+
+// [lockfile, package manager, install], first match wins. No lockfile: no install, so the
+// factory never creates a lockfile the agent might commit.
+const NODE_LOCKFILES = [
+  ["bun.lock", "bun", "bun install --frozen-lockfile"],
+  ["bun.lockb", "bun", "bun install --frozen-lockfile"],
+  ["pnpm-lock.yaml", "pnpm", "pnpm install --frozen-lockfile"],
+  ["yarn.lock", "yarn", "yarn install --immutable"],
+  ["package-lock.json", "npm", "npm ci"],
+  ["npm-shrinkwrap.json", "npm", "npm ci"],
+] as const;
+
+const nodeLockfile = (read: (file: string) => string | undefined) =>
+  read("package.json") === undefined ? undefined : NODE_LOCKFILES.find(([f]) => read(f) !== undefined);
+
+function detectNode(read: (file: string) => string | undefined, overridePath: string): Stack | { stop: string } | undefined {
+  const packageJson = read("package.json");
+  if (packageJson === undefined) return;
+  let pkg: { engines?: { node?: string }; packageManager?: string };
+  try {
+    pkg = JSON.parse(packageJson);
+  } catch {
+    return { stop: `can't parse package.json: fix it, or write a toolchain-only Dockerfile at ${overridePath}` };
+  }
+  // A version file names one version (or an alias); engines.node is a range.
+  const file = [".nvmrc", ".node-version"].find((f) => read(f) !== undefined);
+  const declared = file ? read(file)!.trim() : pkg.engines?.node;
+  let node: string | undefined;
+  if (declared === undefined || (file && /^(lts\/\*|node|latest|current|stable)$/.test(declared))) node = NODE_VERSIONS.at(-1);
+  else if (file) node = NODE_VERSIONS.find((v) => declared.replace(/^v/, "").split(".")[0] === v);
+  else node = NODE_VERSIONS.find((v) => allows(declared, v));
+  if (!node) {
+    return { stop: `no supported Node (${NODE_VERSIONS.join(", ")}) matches ${file ?? "engines.node"} "${declared}": write a toolchain-only Dockerfile at ${overridePath}` };
+  }
+  // packageManager ends up in a RUN line, so only a plain name@version (+hash) gets through.
+  const field = pkg.packageManager;
+  const [, fieldName, fieldVersion] = field?.match(/^(npm|pnpm|yarn|bun)@([\w.+-]+)$/) ?? [];
+  if (field !== undefined && !fieldName) {
+    return { stop: `package.json packageManager "${field}" isn't <npm|pnpm|yarn|bun>@<version>: fix it, or write a toolchain-only Dockerfile at ${overridePath}` };
+  }
+  const pm = nodeLockfile(read)?.[1] ?? fieldName ?? "npm";
+  const version = pm === fieldName ? fieldVersion : undefined;
+  const lines = [];
+  if (pm === "bun") lines.push("COPY --from=oven/bun:1-slim /usr/local/bin/bun /usr/local/bin/bun");
+  if (pm === "pnpm" || pm === "yarn") {
+    // Newer Node images ship no corepack, and some ship a yarn 1 that would shadow its shim.
+    lines.push(
+      "ENV COREPACK_HOME=/usr/local/share/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0",
+      `RUN rm -f /usr/local/bin/yarn /usr/local/bin/yarnpkg && npm install -g corepack && corepack enable${version ? ` && corepack install -g ${pm}@${version}` : ""} && mkdir -p $COREPACK_HOME && chmod -R a+rwX $COREPACK_HOME`,
+    );
+  }
+  const image = `node:${node}-trixie-slim`;
   return {
-    baseSource: `detected: php ${php}, ${exts.length ? `ext ${exts.join(" ")}, ` : ""}composer`,
-    dockerfile: `${lines.join("\n")}\n`,
+    summary: `node ${node}, ${pm}${version ? ` ${version.split("+")[0]}` : ""}`,
+    from: image,
+    // As the official image lays them out; corepack, when needed, comes from npm in lines.
+    copy: [
+      `COPY --from=${image} /usr/local/bin/node /usr/local/bin/node`,
+      `COPY --from=${image} /usr/local/lib/node_modules /usr/local/lib/node_modules`,
+      "RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx",
+    ],
+    lines,
   };
 }
 
-// Whether some x.y.<patch> release satisfies a Composer constraint: "||" or "|" between
-// alternatives, spaces or commas between ANDed terms. ponytail: no hyphen ranges ("8.2 - 8.4").
-function allows(constraint: string, minor: string): boolean {
-  const [maj, min] = minor.split(".").map(Number);
+// Whether some release of an x.y (or bare x) line satisfies a Composer or npm constraint: "||" or
+// "|" between alternatives, spaces or commas between ANDed terms. ponytail: no hyphen ranges ("8.2 - 8.4").
+function allows(constraint: string, line: string): boolean {
+  const [maj, min]: (number | undefined)[] = line.split(".").map(Number);
   const num = (a: number, b = 0, c = 0) => a * 1e6 + b * 1e3 + c;
-  return Array.from({ length: 100 }, (_, patch) => num(maj, min, patch)).some((v) =>
+  const minors = min === undefined ? Array.from({ length: 100 }, (_, m) => m) : [min];
+  return minors.flatMap((m) => Array.from({ length: 100 }, (_, patch) => num(maj, m, patch))).some((v) =>
     constraint.split(/\s*\|\|?\s*/).some((alt) =>
       alt.trim().split(/\s*,\s*|\s+/).every((term) => {
         if (term === "*") return true;
-        const m = term.replace(/@\w+$/, "").match(/^(\^|~|>=|<=|>|<|==?|!=)?v?(\d+)(?:\.(\d+|\*))?(?:\.(\d+|\*))?$/);
+        const m = term.replace(/@\w+$/, "").match(/^(\^|~|>=|<=|>|<|==?|!=)?v?(\d+)(?:\.(\d+|[*xX]))?(?:\.(\d+|[*xX]))?$/);
         if (!m) return false;
         const [, op = "", a, b, c] = m;
         const x = Number(a), y = Number(b ?? 0), z = Number(c ?? 0);
-        const low = num(x, b === "*" ? 0 : y, c === "*" ? 0 : z);
-        if (b === "*") return v >= num(x) && v < num(x + 1);
-        if (c === "*") return v >= num(x, y) && v < num(x, y + 1);
+        const wild = (d?: string) => d !== undefined && /^[*xX]$/.test(d);
+        const low = num(x, wild(b) ? 0 : y, wild(c) ? 0 : z);
+        if (wild(b)) return v >= num(x) && v < num(x + 1);
+        if (wild(c)) return v >= num(x, y) && v < num(x, y + 1);
         if (op === "^") return v >= low && v < num(x + 1);
         if (op === "~") return v >= low && v < (c === undefined ? num(x + 1) : num(x, y + 1));
         return { ">=": v >= low, "<=": v <= low, ">": v > low, "<": v < low, "!=": v !== low }[op] ?? v === low;
