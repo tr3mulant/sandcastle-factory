@@ -12,14 +12,15 @@ You are running unattended in a sandbox. Nobody can answer questions, so make re
 
 1. **Verify** with the repo's own checks and fix any failure in a new commit. For a Composer project: `composer test`, `composer analyse`, `composer lint`. For an npm project: the `test`, `lint` and `typecheck` scripts that exist in `package.json`.
 2. **Push** the branch: `git push origin HEAD:refs/heads/agent/issue-{{ISSUE_NUMBER}}`
-3. **Open a PR** against the default branch with `gh pr create --head agent/issue-{{ISSUE_NUMBER}}`. Write the title and body with the `mattpocock-skills:pr` skill. The body must include `Closes #{{ISSUE_NUMBER}}`, how you verified the change, any decisions the reviewer should weigh in on, and a note that an agent opened it.
+3. **Open a PR** against the default branch with `gh pr create --head agent/issue-{{ISSUE_NUMBER}}`. Write the title and body with the `mattpocock-skills:pr` skill. The body must include `Closes #{{ISSUE_NUMBER}}`, how you verified the change, any decisions the reviewer should weigh in on, and a note that an agent opened it. If `{{PACKAGES_ADDED}}` lists any packages, add a **System packages added** section naming them.
 
 ## Rules
 
 - Work only on issue #{{ISSUE_NUMBER}}.
+- **System packages**: when a build or test needs a missing system library, install it with `sudo add-package <debian-package>...`. That is the only sudo command, and each package it installs is recorded in `{{PACKAGES_ADDED}}` for future images. Install language packages with the project's own package manager.
 - Never push to the default branch, merge a PR, close an issue, or edit other issues or PRs. A human reviews and merges.
 - No commented-out code or TODO comments.
-- **If you are blocked** (missing context, checks you can't make pass): don't push broken code. Comment on #{{ISSUE_NUMBER}} with what's blocking you, then run `gh issue edit {{ISSUE_NUMBER}} --remove-label agent:working --add-label ready-for-human`.
+- **If you are blocked** (missing context, checks you can't make pass): don't push broken code. Comment on #{{ISSUE_NUMBER}} with what's blocking you and any packages listed in `{{PACKAGES_ADDED}}`, then run `gh issue edit {{ISSUE_NUMBER}} --remove-label agent:working --add-label ready-for-human`.
 
 ## Done
 
