@@ -18,15 +18,47 @@ export type RunPlan = {
   devcontainer?: { config: string; image: string };
   buildContext: string;
   dockerfile: string;
+  packageList: string;
+  // Host folder, cleared each run, mounted at RUN_MOUNT; add-package records into it.
+  runDir: string;
   // jq program for the claim gate: passes only if the issue is ready-for-agent and unassigned.
   claimGate: string;
 };
+
+export const RUN_MOUNT = "/home/agent/.factory-run";
+export const RUN_RECORD = "packages-added";
+
+// The agent's only sudo: installs Debian packages by name and records the ones that weren't
+// already installed. A name must start with [a-z0-9] and be 2+ characters of [a-z0-9+.-], so no
+// option, path or shell character ever reaches apt.
+const ADD_PACKAGE = `#!/bin/sh
+set -u
+export DEBIAN_FRONTEND=noninteractive
+[ $# -gt 0 ] || { echo "usage: sudo add-package <package>..." >&2; exit 2; }
+for p in "$@"; do
+  case $p in
+    ?|[!a-z0-9]*|*[!a-z0-9+.-]*) echo "add-package: not an apt package name: $p" >&2; exit 2 ;;
+  esac
+done
+apt-get update -qq || exit 1
+status=0
+for p in "$@"; do
+  if dpkg-query -W -f='\${Status}' -- "$p" 2>/dev/null | grep -qx 'install ok installed'; then
+    echo "add-package: $p is already installed"
+  elif apt-get install -y -- "$p"; then
+    printf '%s\\n' "$p" >> ${RUN_MOUNT}/${RUN_RECORD}
+  else
+    status=1
+  fi
+done
+exit $status
+`;
 
 // Shared by every Base Image (Debian/Ubuntu only). Build args AGENT_UID/AGENT_GID are the host's.
 const FACTORY_LAYER = `
 USER root
 RUN command -v apt-get >/dev/null || { echo "the Base Image has no apt-get: only Debian/Ubuntu bases are supported" >&2; exit 1; }
-RUN apt-get update && apt-get install -y ca-certificates git curl jq unzip \\
+RUN apt-get update && apt-get install -y ca-certificates git curl jq unzip sudo \\
   && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg \\
   && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \\
   && apt-get update && apt-get install -y gh \\
@@ -39,6 +71,12 @@ ARG AGENT_GID=1000
 RUN u=$(getent passwd "$AGENT_UID" | cut -d: -f1); if [ -n "$u" ]; then userdel "$u"; fi \\
   && groupadd -o -g "$AGENT_GID" agent \\
   && useradd -u "$AGENT_UID" -g "$AGENT_GID" -m -d /home/agent -s /bin/bash agent
+
+COPY --chmod=755 <<'EOF' /usr/local/bin/add-package
+${ADD_PACKAGE}EOF
+# Sudo allows exactly this path; any arguments go to add-package, which validates them.
+RUN echo 'agent ALL=(root) NOPASSWD: /usr/local/bin/add-package' > /etc/sudoers.d/add-package \\
+  && chmod 440 /etc/sudoers.d/add-package && visudo -c
 USER agent
 
 # Set to today by the run, so Claude Code and the plugins rebuild once a day; layers above stay cached.
@@ -56,14 +94,31 @@ ENTRYPOINT ["sleep", "infinity"]
 // The Factory Layer, plus one apt install layer from the dev's Package List (one name per line,
 // blank lines and # comments ignored) on top of any Base Image. Names end up in a RUN line, so
 // anything that isn't a Debian package name stops the run.
+const APT_NAME = /^[a-z0-9][a-z0-9+.-]+$/;
+const listNames = (text: string) => text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+
 function buildDockerfile(base: string, packagesPath: string, packages = ""): string | { stop: string } {
-  const names = packages.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-  const bad = names.find((n) => !/^[a-z0-9][a-z0-9+.-]+$/.test(n));
+  const names = listNames(packages);
+  const bad = names.find((n) => !APT_NAME.test(n));
   if (bad !== undefined) return { stop: `${packagesPath}: not an apt package name: ${bad}` };
   const layer = names.length
     ? `\n# Package List\nUSER root\nRUN apt-get update && apt-get install -y ${names.join(" ")} && rm -rf /var/lib/apt/lists/*\nUSER agent\n`
     : "";
   return `${base}\n${FACTORY_LAYER}${layer}`;
+}
+
+// The Package List merge: the trust boundary for the run's record, which the agent's user can
+// write. Appends valid new names after the dev's lines, untouched; reports anything else.
+export function mergePackageList(list: string, record: string): { list: string; added: string[]; rejected: string[] } {
+  const known = new Set(listNames(list));
+  const added: string[] = [];
+  const rejected: string[] = [];
+  for (const name of record.split("\n").map((l) => l.trim()).filter(Boolean)) {
+    if (!APT_NAME.test(name)) rejected.push(name);
+    else if (!known.has(name)) known.add(name), added.push(name);
+  }
+  if (!added.length) return { list, added, rejected };
+  return { list: `${list}${list && !list.endsWith("\n") ? "\n" : ""}${added.join("\n")}\n`, added, rejected };
 }
 
 // devcontainer.json is JSONC: drop comments, then trailing commas, leaving strings alone.
@@ -145,6 +200,8 @@ export function planRun(
     devcontainer,
     buildContext: overrides,
     dockerfile,
+    packageList: `${overrides}/packages`,
+    runDir: `${overrides}/.run`,
     claimGate: `if ([.labels[].name] | index("ready-for-agent")) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ready-for-agent, or is already assigned") end`,
   };
 }

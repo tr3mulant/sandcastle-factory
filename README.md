@@ -32,6 +32,8 @@ Without an Override, a target repo's own `.devcontainer/devcontainer.json` (or `
 
 To add system packages without writing a Dockerfile, list them in `.overrides/<owner>__<repo>/packages` (gitignored), one apt package per line. Blank lines and `#` comments are ignored. They're installed in one layer on top of the Factory Layer, so editing the list rebuilds only that layer, and an unchanged list is cached. A line that isn't an apt package name (lowercase letters, digits, `+`, `-`, `.`) stops the run.
 
+The agent grows the list too: its only sudo command is `sudo add-package <pkg>...`, which installs packages and records them in `.overrides/<owner>__<repo>/.run/` (cleared each run). When the run ends, even if it failed, valid new names are appended after your lines and printed as `added to Package List: ...`.
+
 Protect the target repo's default branch so it only accepts PRs (admins included).
 
 ## Run one issue

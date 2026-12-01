@@ -1,11 +1,18 @@
 import { run, claudeCode } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { parseTarget, planRun } from "./run-plan.ts";
+import { mergePackageList, parseTarget, planRun, RUN_MOUNT, RUN_RECORD } from "./run-plan.ts";
 
+function read(path: string) {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
 function stopOn<T extends object>(result: T | { stop: string }): T {
   if (!("stop" in result)) return result;
   console.error(result.stop);
@@ -32,8 +39,8 @@ if (!readFileSync(exclude, { encoding: "utf8", flag: "a+" }).split("\n").include
 
 // The Target Repo's files as of origin/HEAD, so a stale or dirty working tree never matters.
 const plan = stopOn(planRun(process.argv.slice(2), process.env, (path) => {
+  if (!path.startsWith(`${clonePath}/`)) return read(path);
   try {
-    if (!path.startsWith(`${clonePath}/`)) return readFileSync(path, "utf8");
     return execFileSync("git", ["-C", clone, "show", `origin/HEAD:${path.slice(clonePath.length + 1)}`], { encoding: "utf8", stdio: "pipe" });
   } catch {
     return undefined;
@@ -80,15 +87,26 @@ const buildArgs = [
 ];
 build("docker", buildArgs, plan.dockerfile);
 
+// The run's record of packages the agent added with add-package, starting empty.
+const runDir = resolve(plan.runDir);
+const record = `${runDir}/${RUN_RECORD}`;
+rmSync(runDir, { recursive: true, force: true });
+mkdirSync(runDir, { recursive: true });
+writeFileSync(record, "");
+
 await run({
   name: `${repo}#${issue}`,
   cwd: clone,
   // Tokens are passed explicitly: Sandcastle only forwards variables named in the target
   // repo's .sandcastle/.env, and we keep that file out of target repos.
-  sandbox: docker({ imageName: plan.imageName, env: { GH_TOKEN: plan.ghToken } }),
+  sandbox: docker({
+    imageName: plan.imageName,
+    env: { GH_TOKEN: plan.ghToken },
+    mounts: [{ hostPath: runDir, sandboxPath: RUN_MOUNT }],
+  }),
   agent: claudeCode("claude-opus-5-5", { env: { CLAUDE_CODE_OAUTH_TOKEN: plan.claudeToken } }),
   promptFile: "./prompts/work-issue.md",
-  promptArgs: { ISSUE_NUMBER: issue },
+  promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: `${RUN_MOUNT}/${RUN_RECORD}` },
   maxIterations: 1,
   // The agent commits on this branch, pushes it and opens a PR. main is protected: PRs only.
   // Sandcastle works in its own worktree, so the clone's working tree is never touched.
@@ -119,4 +137,12 @@ await run({
 }).catch((error) => {
   console.error(`If the sandbox didn't start, rebuild the image from scratch:\n  ${plan.freshCommand}`);
   throw error;
+}).finally(() => {
+  // Also after failed or blocked runs, so the next image keeps what this one was missing.
+  const merged = mergePackageList(read(plan.packageList) ?? "", read(record) ?? "");
+  for (const name of merged.rejected) console.error(`not added to Package List, not an apt package name: ${JSON.stringify(name)}`);
+  if (merged.added.length) {
+    writeFileSync(plan.packageList, merged.list);
+    console.log(`added to Package List: ${merged.added.join(" ")}`);
+  }
 });

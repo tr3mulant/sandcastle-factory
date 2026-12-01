@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { planRun } from "./run-plan.ts";
+import { mergePackageList, planRun } from "./run-plan.ts";
 
 const env = { CLAUDE_CODE_OAUTH_TOKEN: "claude", GH_TOKEN_ACME__WIDGET_API: "gh" };
 const overrideBase = "FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y php-cli\n";
@@ -113,6 +113,31 @@ test("claim gate fails an issue without ready-for-agent", () => {
 
 test("claim gate fails an issue that is already assigned", () => {
   assert.throws(() => gate({ labels: [{ name: "ready-for-agent" }], assignees: [{ login: "someone" }] }), /already assigned/);
+});
+
+test("Package List merge appends new names after the dev's lines, comments and order", () => {
+  assert.deepEqual(mergePackageList("# PHP extras\nphp-intl\n\nphp-gd", "libpng-dev\nzlib1g-dev\n"), {
+    list: "# PHP extras\nphp-intl\n\nphp-gd\nlibpng-dev\nzlib1g-dev\n",
+    added: ["libpng-dev", "zlib1g-dev"],
+    rejected: [],
+  });
+  assert.deepEqual(mergePackageList("", "libxml2-dev\n").list, "libxml2-dev\n");
+});
+
+test("Package List merge skips existing names and duplicates", () => {
+  const merged = mergePackageList("php-gd\n# libpng-dev is commented out\n", "php-gd\nlibpng-dev\n  libpng-dev  \nphp-gd\n");
+  assert.equal(merged.list, "php-gd\n# libpng-dev is commented out\nlibpng-dev\n");
+  assert.deepEqual(merged.added, ["libpng-dev"]);
+});
+
+test("Package List merge rejects anything that isn't an apt package name", () => {
+  const bad = ["php-gd; rm -rf /", "$(id)", "`id`", "a b", "-o", "Php", "../etc/passwd", "/usr/bin/x", "x", "# comment"];
+  const merged = mergePackageList("git\n", ["", ...bad, "", "   "].join("\n"));
+  assert.deepEqual(merged, { list: "git\n", added: [], rejected: bad });
+});
+
+test("Package List merge with an empty record leaves the list untouched", () => {
+  assert.deepEqual(mergePackageList("git", ""), { list: "git", added: [], rejected: [] });
 });
 
 test("--fresh is accepted and marks the Run Plan fresh", () => {
