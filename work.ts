@@ -1,23 +1,18 @@
 import { run, claudeCode } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { planRun } from "./run-plan.ts";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { parseTarget, planRun } from "./run-plan.ts";
 
-const plan = planRun(process.argv.slice(2), process.env, (path) => {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return undefined;
-  }
-});
-if ("stop" in plan) {
-  console.error(plan.stop);
+function stopOn<T extends object>(result: T | { stop: string }): T {
+  if (!("stop" in result)) return result;
+  console.error(result.stop);
   process.exit(1);
 }
-const { repo, issue, ghToken } = plan;
-const clone = resolve(plan.clonePath);
+const { repo, ghToken, clonePath } = stopOn(parseTarget(process.argv.slice(2), process.env));
+const clone = resolve(clonePath);
 
 // One-shot credential helper: the token comes from the environment, so it never lands in
 // the clone's .git/config or remote URL.
@@ -35,24 +30,55 @@ if (!readFileSync(exclude, { encoding: "utf8", flag: "a+" }).split("\n").include
   appendFileSync(exclude, "\n.sandcastle/\n"); // Sandcastle's scratch folder, ignored locally only
 }
 
-console.log(plan.baseSource);
+// The Target Repo's files as of origin/HEAD, so a stale or dirty working tree never matters.
+const plan = stopOn(planRun(process.argv.slice(2), process.env, (path) => {
+  try {
+    if (!path.startsWith(`${clonePath}/`)) return readFileSync(path, "utf8");
+    return execFileSync("git", ["-C", clone, "show", `origin/HEAD:${path.slice(clonePath.length + 1)}`], { encoding: "utf8", stdio: "pipe" });
+  } catch {
+    return undefined;
+  }
+}));
+const { issue } = plan;
+
 // Docker's layer cache decides what rebuilds. One identical retry heals network glitches.
+function build(command: string, args: string[], input?: string) {
+  for (let attempt = 1; ; attempt++) {
+    const result = spawnSync(command, args, { input, encoding: "utf8" });
+    if (result.status === 0) return;
+    if (attempt === 2) {
+      console.error(`${result.stdout}${result.stderr}${result.error ?? ""}`);
+      console.error(`image build failed twice for ${plan.imageName}. To rebuild from scratch:\n  ${plan.freshCommand}`);
+      process.exit(1);
+    }
+    console.error(`image build failed for ${plan.imageName}, retrying once`);
+  }
+}
+
+console.log(plan.baseSource);
+if (plan.devcontainer) {
+  // devcontainer build sees origin/HEAD, not the clone's working tree.
+  // ponytail: git archive skips submodules and LFS content; check them out properly if a devcontainer needs them
+  const workspace = mkdtempSync(join(tmpdir(), "sandcastle-devcontainer-"));
+  try {
+    execFileSync("sh", ["-c", 'git -C "$1" archive origin/HEAD | tar -x -C "$2"', "sh", clone, workspace]);
+    build(resolve("node_modules/.bin/devcontainer"), [
+      "build", "--workspace-folder", workspace, "--config", join(workspace, plan.devcontainer.config),
+      "--image-name", plan.devcontainer.image, ...(plan.fresh ? ["--no-cache"] : []),
+    ]);
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+}
+mkdirSync(plan.buildContext, { recursive: true }); // a devcontainer base may have no Overrides folder yet
 const buildArgs = [
-  "build", "-t", plan.imageName, ...(plan.fresh ? ["--pull", "--no-cache"] : []),
+  // sandcastle-base:* only exists locally, so it can't be pulled; devcontainer build --no-cache refreshed it.
+  "build", "-t", plan.imageName, ...(plan.fresh ? [...(plan.devcontainer ? [] : ["--pull"]), "--no-cache"] : []),
   "--build-arg", `AGENT_UID=${process.getuid!()}`, "--build-arg", `AGENT_GID=${process.getgid!()}`,
   "--build-arg", `CACHE_DATE=${new Date().toISOString().slice(0, 10)}`,
   "-f", "-", plan.buildContext,
 ];
-for (let attempt = 1; ; attempt++) {
-  const build = spawnSync("docker", buildArgs, { input: plan.dockerfile, encoding: "utf8" });
-  if (build.status === 0) break;
-  if (attempt === 2) {
-    console.error(`${build.stdout}${build.stderr}${build.error ?? ""}`);
-    console.error(`image build failed twice for ${plan.imageName}. To rebuild from scratch:\n  ${plan.freshCommand}`);
-    process.exit(1);
-  }
-  console.error(`image build failed for ${plan.imageName}, retrying once`);
-}
+build("docker", buildArgs, plan.dockerfile);
 
 await run({
   name: `${repo}#${issue}`,
