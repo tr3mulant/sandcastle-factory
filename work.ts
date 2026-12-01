@@ -8,29 +8,22 @@
 import { run, claudeCode } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { homedir } from "node:os";
+import { planRun } from "./run-plan.ts";
 
-const [repo, issue] = process.argv.slice(2);
-// Both values end up in paths and a shell command in the prompt, so allow only safe characters.
-if (!/^[\w.-]+$/.test(repo ?? "") || !/^\d+$/.test(issue ?? "")) {
-  console.error("usage: npm run work -- <repo> <issue-number>");
+const plan = planRun(process.argv.slice(2), process.env);
+if ("stop" in plan) {
+  console.error(plan.stop);
   process.exit(1);
 }
-
-const tokenVar = `GH_TOKEN_${repo.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
-const ghToken = process.env[tokenVar];
-const claudeToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
-if (!ghToken || !claudeToken) {
-  console.error(`.env needs CLAUDE_CODE_OAUTH_TOKEN and ${tokenVar}`);
-  process.exit(1);
-}
+const { repo, issue } = plan;
 
 await run({
   name: `${repo}#${issue}`,
   cwd: `${homedir()}/repos/${repo}`,
   // Tokens are passed explicitly: Sandcastle only forwards variables named in the target
   // repo's .sandcastle/.env, and we keep that file out of target repos.
-  sandbox: docker({ imageName: `sandcastle:${repo}`, env: { GH_TOKEN: ghToken } }),
-  agent: claudeCode("claude-opus-5-5", { env: { CLAUDE_CODE_OAUTH_TOKEN: claudeToken } }),
+  sandbox: docker({ imageName: plan.imageName, env: { GH_TOKEN: plan.ghToken } }),
+  agent: claudeCode("claude-opus-5-5", { env: { CLAUDE_CODE_OAUTH_TOKEN: plan.claudeToken } }),
   promptFile: "./prompts/work-issue.md",
   promptArgs: { ISSUE_NUMBER: issue },
   maxIterations: 1,
@@ -44,7 +37,7 @@ await run({
           // Gate + claim, before the agent starts. Fails the run unless a human approved the
           // issue (ready-for-agent) and nobody has claimed it (no assignee).
           command: [
-            `gh issue view ${issue} --json labels,assignees --jq 'if ([.labels[].name] | index("ready-for-agent")) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ready-for-agent, or is already assigned") end'`,
+            `gh issue view ${issue} --json labels,assignees --jq '${plan.claimGate}'`,
             `gh label create agent:working --color FBCA04 --description "An agent is working on this issue" --force`,
             `gh issue edit ${issue} --add-assignee @me --add-label agent:working --remove-label ready-for-agent`,
             `gh auth setup-git`, // lets git push over HTTPS with GH_TOKEN
