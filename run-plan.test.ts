@@ -3,35 +3,80 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { planRun } from "./run-plan.ts";
 
-const env = { CLAUDE_CODE_OAUTH_TOKEN: "claude", GH_TOKEN_VEEQO_PHP_SDK: "gh" };
-const usage = "usage: npm run work -- <repo> <issue-number>";
+const env = { CLAUDE_CODE_OAUTH_TOKEN: "claude", GH_TOKEN_ACME__WIDGET_API: "gh" };
+const overrideBase = "FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y php-cli\n";
+const withOverride = (path: string) => (path === ".overrides/acme__widget-api/Dockerfile" ? overrideBase : undefined);
+const anyOverride = () => overrideBase;
+const nothing = () => undefined;
+const usage = "usage: npm run work -- <owner>/<repo> <issue-number>";
 
-test("rejects a repo or issue with unsafe or missing characters", () => {
-  for (const args of [[], ["veeqo-php-sdk"], ["../etc", "1"], ["a b", "1"], ["repo;rm", "1"], ["repo", "1a"], ["repo", "-1"], ["repo", ""]]) {
-    assert.deepEqual(planRun(args, env), { stop: usage }, JSON.stringify(args));
+function plan(args: string[], e: Record<string, string | undefined> = env, read: (path: string) => string | undefined = withOverride) {
+  const p = planRun(args, e, read);
+  assert.ok(!("stop" in p), JSON.stringify(p));
+  return p;
+}
+
+test("rejects an invalid owner/repo or issue", () => {
+  for (const args of [[], ["acme"], ["acme", "1"], ["acme/widget"], ["acme/..", "1"], ["acme/.", "1"], ["../etc", "1"], ["acme/a b", "1"], ["acme/r;rm", "1"], ["a_b/repo", "1"], ["-acme/repo", "1"], ["acme/repo/x", "1"], ["acme/repo", "1a"], ["acme/repo", "-1"]]) {
+    assert.deepEqual(planRun(args, env, anyOverride), { stop: usage }, JSON.stringify(args));
   }
 });
 
-test("plans a run with the per-repo token named from the repo", () => {
-  const plan = planRun(["veeqo-php-sdk", "42"], env);
-  assert.ok(!("stop" in plan));
-  assert.equal(plan.repo, "veeqo-php-sdk");
-  assert.equal(plan.issue, "42");
-  assert.equal(plan.imageName, "sandcastle:veeqo-php-sdk");
-  assert.equal(plan.ghToken, "gh");
-  assert.equal(plan.claudeToken, "claude");
+test("joins owner and repo with __ for the image tag and token, and clones under .repos", () => {
+  const p = plan(["acme/widget-api", "42"]);
+  assert.equal(p.repo, "acme/widget-api");
+  assert.equal(p.issue, "42");
+  assert.equal(p.clonePath, ".repos/acme/widget-api");
+  assert.equal(p.imageName, "sandcastle:acme__widget-api");
+  assert.equal(p.ghToken, "gh");
+  assert.equal(p.claudeToken, "claude");
+});
+
+test("lowercases the image tag and uppercases the token name", () => {
+  const p = plan(["Acme/Widget.api", "1"], { CLAUDE_CODE_OAUTH_TOKEN: "c", GH_TOKEN_ACME__WIDGET_API: "per-repo" }, anyOverride);
+  assert.equal(p.imageName, "sandcastle:acme__widget.api");
+  assert.equal(p.ghToken, "per-repo");
+});
+
+test("prefers the per-repo token and falls back to GH_TOKEN", () => {
+  assert.equal(plan(["acme/widget-api", "1"], { ...env, GH_TOKEN: "broad" }).ghToken, "gh");
+  assert.equal(plan(["acme/other", "1"], { CLAUDE_CODE_OAUTH_TOKEN: "c", GH_TOKEN: "broad" }, anyOverride).ghToken, "broad");
 });
 
 test("names the expected token variable when a token is missing", () => {
-  const stop = { stop: ".env needs CLAUDE_CODE_OAUTH_TOKEN and GH_TOKEN_MY_REPO_2" };
-  assert.deepEqual(planRun(["my.repo-2", "1"], { CLAUDE_CODE_OAUTH_TOKEN: "c" }), stop);
-  assert.deepEqual(planRun(["my.repo-2", "1"], { GH_TOKEN_MY_REPO_2: "g" }), stop);
+  const stop = { stop: ".env needs CLAUDE_CODE_OAUTH_TOKEN and GH_TOKEN_MY_ORG__MY_REPO_2 (or GH_TOKEN)" };
+  assert.deepEqual(planRun(["my-org/my.repo-2", "1"], { CLAUDE_CODE_OAUTH_TOKEN: "c" }, anyOverride), stop);
+  assert.deepEqual(planRun(["my-org/my.repo-2", "1"], { GH_TOKEN: "g" }, anyOverride), stop);
+});
+
+test("stops when the image tag would exceed 128 characters", () => {
+  const owner = "o".repeat(39);
+  const env = { CLAUDE_CODE_OAUTH_TOKEN: "c", GH_TOKEN: "g" };
+  assert.ok(!("stop" in planRun([`${owner}/${"r".repeat(87)}`, "1"], env, anyOverride)));
+  assert.deepEqual(planRun([`${owner}/${"r".repeat(88)}`, "1"], env, anyOverride), {
+    stop: `image tag ${owner}__${"r".repeat(88)} is over Docker's 128-character limit`,
+  });
+});
+
+test("an Override Dockerfile is the Base Image, with the Factory Layer on top", () => {
+  const p = plan(["acme/widget-api", "1"]);
+  assert.equal(p.baseSource, "using override Dockerfile");
+  assert.equal(p.buildContext, ".overrides/acme__widget-api");
+  assert.equal(p.dockerfile.match(/^FROM .*/m)?.[0], "FROM debian:trixie-slim");
+  assert.match(p.dockerfile, /useradd .*agent/);
+  assert.match(p.dockerfile, /claude\.ai\/install\.sh/);
+  assert.match(p.dockerfile, /mattpocock-skills/);
+  assert.match(p.dockerfile, /^ENTRYPOINT \["sleep", "infinity"\]/m);
+});
+
+test("with no Override, stops and prints the Override path to create", () => {
+  assert.deepEqual(planRun(["acme/widget-api", "1"], env, nothing), {
+    stop: "no Base Image for acme/widget-api: write a toolchain-only Dockerfile at .overrides/acme__widget-api/Dockerfile",
+  });
 });
 
 function gate(issueJson: object): string {
-  const plan = planRun(["veeqo-php-sdk", "7"], env);
-  assert.ok(!("stop" in plan));
-  return execFileSync("jq", ["-r", plan.claimGate], { input: JSON.stringify(issueJson), stdio: "pipe" }).toString().trim();
+  return execFileSync("jq", ["-r", plan(["acme/widget-api", "7"]).claimGate], { input: JSON.stringify(issueJson), stdio: "pipe" }).toString().trim();
 }
 
 test("claim gate passes a ready-for-agent issue nobody is assigned to", () => {
