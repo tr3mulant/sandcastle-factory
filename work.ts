@@ -3,21 +3,15 @@ import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { planRun } from "./run-plan.ts";
+import { planRun, planTarget } from "./run-plan.ts";
 
-const plan = planRun(process.argv.slice(2), process.env, (path) => {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return undefined;
-  }
-});
-if ("stop" in plan) {
-  console.error(plan.stop);
+const target = planTarget(process.argv.slice(2), process.env);
+if ("stop" in target) {
+  console.error(target.stop);
   process.exit(1);
 }
-const { repo, issue, ghToken } = plan;
-const clone = resolve(plan.clonePath);
+const { repo, issue, ghToken } = target;
+const clone = resolve(target.clonePath);
 
 // One-shot credential helper: the token comes from the environment, so it never lands in
 // the clone's .git/config or remote URL.
@@ -35,11 +29,28 @@ if (!readFileSync(exclude, { encoding: "utf8", flag: "a+" }).split("\n").include
   appendFileSync(exclude, "\n.sandcastle/\n"); // Sandcastle's scratch folder, ignored locally only
 }
 
+// Target Repo files are read from origin/HEAD, which the run branches from; the clone's own
+// working tree is never updated.
+const plan = planRun(process.argv.slice(2), process.env, (path) => {
+  try {
+    return path.startsWith(`${target.clonePath}/`)
+      ? execFileSync("git", ["-C", clone, "show", `origin/HEAD:${path.slice(target.clonePath.length + 1)}`], { encoding: "utf8", stdio: "pipe" })
+      : readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+});
+if ("stop" in plan) {
+  console.error(plan.stop);
+  process.exit(1);
+}
+
 console.log(plan.baseSource);
 try {
   execFileSync(
     "docker",
-    ["build", "-q", "-t", plan.imageName, "--build-arg", `AGENT_UID=${process.getuid!()}`, "--build-arg", `AGENT_GID=${process.getgid!()}`, "-f", "-", plan.buildContext],
+    ["build", "-q", "-t", plan.imageName, "--build-arg", `AGENT_UID=${process.getuid!()}`, "--build-arg", `AGENT_GID=${process.getgid!()}`,
+      ...(plan.buildContext ? ["-f", "-", plan.buildContext] : ["-"])],
     { input: plan.dockerfile, stdio: ["pipe", "ignore", "inherit"] },
   );
 } catch {
@@ -74,12 +85,7 @@ await run({
             `gh auth setup-git`, // lets git push over HTTPS with GH_TOKEN
           ].join(" && "),
         },
-        {
-          // ponytail: guesses the package manager from lockfiles; per-Stack installs come with Detection
-          command:
-            "if [ -f composer.json ]; then composer install --no-interaction --no-progress; fi; " +
-            "if [ -f package-lock.json ]; then npm ci; fi",
-        },
+        ...(plan.installCommands.length ? [{ command: plan.installCommands.join(" && "), timeoutMs: 600_000 }] : []),
       ],
     },
   },
