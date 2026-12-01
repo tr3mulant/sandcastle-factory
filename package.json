@@ -5,8 +5,7 @@
   "scripts": {
     "work": "sh work.sh",
     "test": "node --test *.test.ts",
-    "typecheck": "tsc",
-    "image": "sh -c 'docker build -t sandcastle:$0 --build-arg AGENT_UID=$(id -u) --build-arg AGENT_GID=$(id -g) docker/$0'"
+    "typecheck": "tsc"
   },
   "devDependencies": {
     "@ai-hero/sandcastle": "0.14.1",
