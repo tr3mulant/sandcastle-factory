@@ -22,10 +22,16 @@ The factory picks the target repo's Base Image (its toolchain), first match wins
 
 1. **Override:** a toolchain-only Dockerfile you wrote at `.overrides/<owner>__<repo>/Dockerfile` (gitignored). That folder is also the build context, so the Dockerfile can `COPY` files next to it.
 2. **Devcontainer:** the repo's own `.devcontainer/devcontainer.json` (or `.devcontainer.json`). It's built every run with `devcontainer build` (installed by `npm install`) as `sandcastle-base:<owner>__<repo>`, with no lifecycle commands and no UID remap. Compose-based devcontainers (`dockerComposeFile`) are ignored. A failed devcontainer build stops the run; it never falls back. To skip a devcontainer that's broken or not meant for you, create an empty `.overrides/<owner>__<repo>/skip-devcontainer` file.
-3. **Detection:** the factory reads the files the repo already declares, at `origin/HEAD`. Today that's PHP: a `composer.json` gives `php:<version>-cli-trixie`, where the version is the lowest of 8.2–8.5 that `require.php` allows (the newest when it says nothing). The image installs exactly the `ext-*` extensions listed in `composer.json` and `composer.lock`, plus Composer and a fixed set of common system libraries (compilers, `-dev` packages for ssl, zip, icu, xml, images, databases and so on). The values go into the Dockerfile as text, so a lockfile bump with the same versions and extensions reuses Docker's cache.
+3. **Detection:** the factory reads the files the repo already declares, at `origin/HEAD`, and detects each Stack it finds:
+   - **PHP** (`composer.json`): `php:<version>-cli-trixie`, the lowest of 8.2–8.5 that `require.php` allows (the newest when it says nothing), with exactly the `ext-*` extensions listed in `composer.json` and `composer.lock`, plus Composer. Installs with `composer install`.
+   - **Python** (`pyproject.toml` or `requirements.txt`): `python:<version>-slim-trixie`, 3.11–3.15, from `.python-version`, else the lowest that `requires-python` allows, else the newest. A `uv.lock` adds uv and installs with `uv sync --frozen`; a `poetry.lock` adds Poetry and installs with `poetry install`; a `requirements.txt` installs with `pip install -r requirements.txt`.
+   - **Go** (`go.mod`): `golang:<version>-trixie`, the lowest of 1.26–1.27 at or above go.mod's `toolchain` (else `go`) version. Installs with `go mod download`.
+   - **Node** (`package.json`): `node:<major>-trixie-slim`, 22, 24 or 26, from `.nvmrc`, `.node-version` or `engines.node` (the newest when none says). The lockfile picks npm, pnpm, Yarn or Bun and its frozen install; no lockfile, no install.
+
+   A repo with several Stacks gets one image: the first in PHP > Python > Go > Node gives the `FROM`, and the others are copied in from their official images (`COPY --from`). Every Detection image also gets a fixed set of common system libraries (compilers, `-dev` packages for ssl, zip, icu, xml, images, databases and so on). The values go into the Dockerfile as text, so a lockfile bump with the same versions reuses Docker's cache.
 4. Otherwise the run stops and prints the Override path to create.
 
-Write an Override when Detection gets it wrong or can't help: an unsupported PHP version, an extension the repo uses but doesn't declare, a stack Detection doesn't cover yet. (A missing system package alone just needs the Package List below.) An Override replaces Detection completely, so it carries the whole toolchain. For example:
+Write an Override when Detection gets it wrong or can't help: an unsupported language version, an extension the repo uses but doesn't declare, a stack Detection doesn't cover yet. (A missing system package alone just needs the Package List below.) An Override replaces Detection completely, so it carries the whole toolchain. For example:
 
 ```
 FROM node:22-trixie
@@ -61,7 +67,7 @@ npm run work -- <owner>/<repo> <issue-number> --fresh
 
 What happens in the sandbox:
 
-1. **Gate + claim** (fixed step, before the agent): the run stops unless the issue has `ready-for-agent` and no assignee. Then it assigns the token's owner and swaps `ready-for-agent` → `agent:working`. Alongside it, each detected Stack installs its dependencies (PHP: `composer install --no-interaction`).
+1. **Gate + claim** (fixed step, before the agent): the run stops unless the issue has `ready-for-agent` and no assignee. Then it assigns the token's owner and swaps `ready-for-agent` → `agent:working`. Alongside it, each detected Stack installs its dependencies (as listed under Detection).
 2. **Implement:** the agent runs `/mattpocock-skills:implement #<n>` (tdd, tests, code-review skill, commit).
 3. **Ship:** it reruns the repo's checks, pushes `agent/issue-<n>` and opens a PR (`Closes #<n>`) for a human to review and merge.
 4. **Blocked:** it comments on the issue and swaps `agent:working` → `ready-for-human` instead.
