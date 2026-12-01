@@ -6,7 +6,7 @@ import { planRun } from "./run-plan.ts";
 const env = { CLAUDE_CODE_OAUTH_TOKEN: "claude", GH_TOKEN_ACME__WIDGET_API: "gh" };
 const overrideBase = "FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y php-cli\n";
 const withOverride = (path: string) => (path === ".overrides/acme__widget-api/Dockerfile" ? overrideBase : undefined);
-const anyOverride = () => overrideBase;
+const anyOverride = (path: string) => (path.endsWith("/Dockerfile") ? overrideBase : undefined);
 const nothing = () => undefined;
 const usage = "usage: npm run work -- <owner>/<repo> <issue-number>";
 
@@ -73,6 +73,30 @@ test("with no Override, stops and prints the Override path to create", () => {
   assert.deepEqual(planRun(["acme/widget-api", "1"], env, nothing), {
     stop: "no Base Image for acme/widget-api: write a toolchain-only Dockerfile at .overrides/acme__widget-api/Dockerfile",
   });
+});
+
+const withPackages = (packages: string | undefined) => (path: string) =>
+  path === ".overrides/acme__widget-api/packages" ? packages : withOverride(path);
+
+test("a Package List becomes one apt install layer on top of the Base Image", () => {
+  const { dockerfile } = plan(["acme/widget-api", "1"], env, withPackages("# PHP extras\nphp-gd\n\n  php-intl  \n"));
+  assert.match(dockerfile, /^RUN apt-get update && apt-get install -y php-gd php-intl && rm -rf \/var\/lib\/apt\/lists\/\*$/m);
+  assert.ok(dockerfile.indexOf("php-gd") > dockerfile.indexOf("FROM debian:trixie-slim"));
+});
+
+test("no package layer when the Package List is missing, empty or only comments", () => {
+  for (const packages of [undefined, "", "\n  \n# nothing yet\n"]) {
+    assert.equal(plan(["acme/widget-api", "1"], env, withPackages(packages)).dockerfile, plan(["acme/widget-api", "1"]).dockerfile, JSON.stringify(packages));
+    assert.doesNotMatch(plan(["acme/widget-api", "1"], env, withPackages(packages)).dockerfile, /php-gd/);
+  }
+});
+
+test("stops on a Package List line that isn't an apt package name", () => {
+  for (const line of ["php-gd; rm -rf /", "$(id)", "a b", "-o", "Php"]) {
+    assert.deepEqual(planRun(["acme/widget-api", "1"], env, withPackages(`git\n${line}\n`)), {
+      stop: `.overrides/acme__widget-api/packages: not an apt package name: ${line}`,
+    }, line);
+  }
 });
 
 function gate(issueJson: object): string {
