@@ -50,6 +50,19 @@ WORKDIR /home/agent
 ENTRYPOINT ["sleep", "infinity"]
 `;
 
+// The Factory Layer, plus one apt install layer from the dev's Package List (one name per line,
+// blank lines and # comments ignored) on top of any Base Image. Names end up in a RUN line, so
+// anything that isn't a Debian package name stops the run.
+function buildDockerfile(base: string, packagesPath: string, packages = ""): string | { stop: string } {
+  const names = packages.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  const bad = names.find((n) => !/^[a-z0-9][a-z0-9+.-]+$/.test(n));
+  if (bad !== undefined) return { stop: `${packagesPath}: not an apt package name: ${bad}` };
+  const layer = names.length
+    ? `\n# Package List\nUSER root\nRUN apt-get update && apt-get install -y ${names.join(" ")} && rm -rf /var/lib/apt/lists/*\nUSER agent\n`
+    : "";
+  return `${base}\n${FACTORY_LAYER}${layer}`;
+}
+
 export function planRun(
   args: readonly string[],
   env: Record<string, string | undefined>,
@@ -76,6 +89,9 @@ export function planRun(
   if (override === undefined) {
     return { stop: `no Base Image for ${repo}: write a toolchain-only Dockerfile at ${overrides}/Dockerfile` };
   }
+  // Every Base Image (Override, and Detection once it lands) goes through buildDockerfile.
+  const dockerfile = buildDockerfile(override, `${overrides}/packages`, read(`${overrides}/packages`));
+  if (typeof dockerfile !== "string") return dockerfile;
   return {
     repo,
     issue,
@@ -87,7 +103,7 @@ export function planRun(
     claudeToken,
     baseSource: "using override Dockerfile",
     buildContext: overrides,
-    dockerfile: `${override}\n${FACTORY_LAYER}`,
+    dockerfile,
     claimGate: `if ([.labels[].name] | index("ready-for-agent")) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ready-for-agent, or is already assigned") end`,
   };
 }

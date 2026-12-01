@@ -28,6 +28,8 @@ COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
 The factory adds the Factory Layer on top: the `agent` user with your UID/GID, git, gh, jq, curl, unzip, Claude Code and the mattpocock-skills plugin. If the Override is missing, the run stops and prints the path to create. That folder is also the build context, so the Dockerfile can `COPY` files next to it.
 
+To add system packages without writing a Dockerfile, list them in `.overrides/<owner>__<repo>/packages` (gitignored), one apt package per line. Blank lines and `#` comments are ignored. They're installed in one layer on top of the Factory Layer, so editing the list rebuilds only that layer, and an unchanged list is cached. A line that isn't an apt package name (lowercase letters, digits, `+`, `-`, `.`) stops the run.
+
 Protect the target repo's default branch so it only accepts PRs (admins included).
 
 ## Run one issue
