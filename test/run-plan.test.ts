@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installHook, mergePackageList, planRun, RUN_MOUNT, INSTALL_FAILED } from "./run-plan.ts";
+import { installHook, mergePackageList, planRun, RUN_MOUNT, INSTALL_FAILED } from "../src/run-plan.ts";
 
 const env = { CLAUDE_CODE_OAUTH_TOKEN: "claude", GH_TOKEN_ACME__WIDGET_API: "gh" };
 const overrideBase = "FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y php-cli\n";

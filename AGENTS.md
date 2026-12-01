@@ -3,7 +3,7 @@
 ## Gotchas (Sandcastle 0.14.1)
 
 - `/mattpocock-skills:implement` has `disable-model-invocation`, so a prompt starts it only as its first line (see `prompts/work-issue.md`).
-- Sandcastle has no hook after the agent finishes, so verify, push and PR live in the prompt, not in `work.ts`.
+- Sandcastle has no hook after the agent finishes, so verify, push and PR live in the prompt, not in `src/work.ts`.
 - `.env` holds the tokens, and only the user edits it. Never read, print or edit it. `npm run work` loads it, so tokens never enter the chat. If a hook blocks a command that touches `.env`, it's doing its job, so don't try to get around it.
 - To see which skills a run actually called, read its session log on the VM: `~/.claude/projects/-home-ubuntu-repos-<repo>/`.
 

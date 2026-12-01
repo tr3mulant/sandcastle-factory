@@ -20,7 +20,7 @@ Sources are primary: official docs, the projects' own repos, and the published c
 
 ## 1. Starting point: this repo and Sandcastle
 
-`work.ts` runs one Sandcastle `run()` per GitHub issue, with these settings:
+`src/work.ts` runs one Sandcastle `run()` per GitHub issue, with these settings:
 
 - the `claudeCode("claude-opus-5-5")` agent, authenticated with `CLAUDE_CODE_OAUTH_TOKEN`
 - a `docker()` sandbox using the image `sandcastle:<repo>`
@@ -154,7 +154,7 @@ Copy box-yard pieces selectively under MIT: React components, the provider verb 
 | Stage | Cost | Notes |
 | --- | --- | --- |
 | LLM turns | minutes per task | Dominant cost. Not changed by backend language. |
-| `npm ci` / `composer install` in `onSandboxReady` (`work.ts`) | tens of seconds to minutes, on every run | Biggest cuttable cost. Options: bake dependencies into the image, use a cache volume, or use box-yard's hard-linked dependency cache (under a second, BY:README.md). |
+| `npm ci` / `composer install` in `onSandboxReady` (`src/work.ts`) | tens of seconds to minutes, on every run | Biggest cuttable cost. Options: bake dependencies into the image, use a cache volume, or use box-yard's hard-linked dependency cache (under a second, BY:README.md). |
 | Repo checkout | grows with repo size | Bare mirror plus `--reference` clones (BY:README.md). |
 | Image rebuild in `npm run work` | "a second or so" when cached (this repo's README.md) | Fine. |
 | Container start | not measured here | Measure before optimising. For comparison, Firecracker claims "Boot in <125ms" ([firecracker-microvm.github.io](https://firecracker-microvm.github.io/)). |
@@ -176,7 +176,7 @@ Copy box-yard pieces selectively under MIT: React components, the provider verb 
    projects · chat · task queue · process supervisor · event log
                            │ spawns 1 process per worker, reads JSONL on stdout
                            ▼
- worker = node work.ts  (Sandcastle run(): agent CLI × sandbox provider)
+ worker = node src/work.ts  (Sandcastle run(): agent CLI × sandbox provider)
                            ▼
  Docker on the same host as yardd (laptop or homelab)
 ```
@@ -205,7 +205,7 @@ Copy box-yard pieces selectively under MIT: React components, the provider verb 
 
 ### Worker contract (the only change to the TypeScript side)
 
-`work.ts` gains a `logging: { type: "file", path, onAgentStreamEvent: e => console.log(JSON.stringify(e)) }` option and a final `{"type":"result", ...RunResult}` line. Inputs stay as CLI arguments and environment variables. `yardd` treats any agent or sandbox as opaque through this contract. This is "worker = agent CLI + env vars", with no LLM abstraction in Rust.
+`src/work.ts` gains a `logging: { type: "file", path, onAgentStreamEvent: e => console.log(JSON.stringify(e)) }` option and a final `{"type":"result", ...RunResult}` line. Inputs stay as CLI arguments and environment variables. `yardd` treats any agent or sandbox as opaque through this contract. This is "worker = agent CLI + env vars", with no LLM abstraction in Rust.
 
 ### Do you need the Agent SDK or a Rust SDK?
 
@@ -269,7 +269,7 @@ env     = { GH_TOKEN = "keyring:yard/gh-veeqo-php-sdk" }
 worker  = "implementer"              # default worker type; [packs.*] and [worker_types.*] in section 9
 ```
 
-`yardd` resolves `keyring:` refs at spawn time and passes them to the worker as environment variables. It never writes them to the database. This replaces the `GH_TOKEN_<REPO>` naming convention without changing `work.ts` semantics.
+`yardd` resolves `keyring:` refs at spawn time and passes them to the worker as environment variables. It never writes them to the database. This replaces the `GH_TOKEN_<REPO>` naming convention without changing `src/work.ts` semantics.
 
 ### Credential storage
 
@@ -339,7 +339,7 @@ The minimal design keeps the existing issue gate as the single code path:
 
 1. The user types "add retry to the Veeqo client" into the chat for project `veeqo-php-sdk`. The runtime is chosen by a dropdown or defaults to the project's.
 2. `yardd` creates a GitHub issue, using the message as the body and `ready-for-agent` as the label (octocrab). This keeps the audit trail and the human-approval semantics. The user's own message counts as the approval.
-3. `yardd` inserts a task row with status `queued`, then immediately spawns `node work.ts <repo> <n>` with the resolved environment. The status moves to `starting`, then `working`.
+3. `yardd` inserts a task row with status `queued`, then immediately spawns `node src/work.ts <repo> <n>` with the resolved environment. The status moves to `starting`, then `working`.
 4. JSONL events go into the `events` table and are fanned out over SSE. The UI shows the live transcript.
 5. When the worker exits, `yardd` parses the `result` line and the exit code. The status becomes `pr_ready` (a PR URL is found), `blocked` (the issue got the `ready-for-human` label), or `failed`.
 
@@ -392,7 +392,7 @@ How the skills map onto the pipeline stages:
 
 | Stage | Skill(s) | Worker type | Mode |
 | --- | --- | --- | --- |
-| Intake | `triage`: labels `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. This is the same label vocabulary `work.ts` already gates on. | triager | background. It switches to chat when it has to grill. |
+| Intake | `triage`: labels `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. This is the same label vocabulary `src/work.ts` already gates on. | triager | background. It switches to chat when it has to grill. |
 | Plan | `grilling`, `grill-me`, `grill-with-docs` ("Grill the user relentlessly"; the docs variant also writes ADRs and a glossary) | planner | **chat**. It is human-in-the-loop by definition. |
 | Spec | `to-spec` (synthesis, "no interview"), `to-tickets` ("Ask the user" before publishing) | spec-writer | chat-light: one confirmation before publishing |
 | Big work | `wayfinder` (a map of decision tickets, each one HITL or AFK) | navigator | chat |
@@ -487,7 +487,7 @@ Estimates are focused dev-days for one person.
 
 | Phase | Scope | Effort |
 | --- | --- | --- |
-| **0** | `work.ts` emits JSONL events and a final result line. The CLI still works for humans. | 0.5 d |
+| **0** | `src/work.ts` emits JSONL events and a final result line. The CLI still works for humans. | 0.5 d |
 | **1: smallest slice** | `yardd`: axum, sqlx/SQLite (`projects`, `tasks`, `events`), `POST /chat` that creates the issue and spawns the worker, an SSE `/events` stream, and cancel. Project discovery stays `~/repos/*` plus `docker/*`. One static web page with a project list, chat box, task list, and live log. Runs on the homelab. You open it in a browser over Tailscale. | 5–8 d |
 | 2 | Move the dependency install out of every run (image layer or cache volume). Bare-mirror clones. This is the actual "fast" work. | 2–3 d |
 | 3 | `yard.toml` with runtimes, hosts, and `keyring:` refs. Pluggable runtimes via Sandcastle's `codex()` and `opencode()`. A local LLM through OpenCode `baseURL`. | 3–5 d |
