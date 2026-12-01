@@ -18,6 +18,8 @@ export type RunPlan = {
   devcontainer?: { config: string; image: string };
   buildContext: string;
   dockerfile: string;
+  // One dependency install per detected Stack, run when the sandbox starts.
+  installCommands: string[];
   packageList: string;
   // Host folder, cleared each run, mounted at RUN_MOUNT; add-package records into it.
   runDir: string;
@@ -181,10 +183,16 @@ export function planRun(
       break;
     }
   }
+  const composerJson = read(`${clonePath}/composer.json`);
+  if (base === undefined && composerJson !== undefined) {
+    const detected = detectPhp(composerJson, read(`${clonePath}/composer.lock`), `${overrides}/Dockerfile`);
+    if ("stop" in detected) return detected;
+    ({ baseSource, dockerfile: base } = detected);
+  }
   if (base === undefined) {
     return { stop: `no Base Image for ${repo}: write a toolchain-only Dockerfile at ${overrides}/Dockerfile` };
   }
-  // Every Base Image (Override, devcontainer, and Detection once it lands) goes through buildDockerfile.
+  // Every Base Image (Override, devcontainer or Detection) goes through buildDockerfile.
   const dockerfile = buildDockerfile(base, `${overrides}/packages`, read(`${overrides}/packages`));
   if (typeof dockerfile !== "string") return dockerfile;
   return {
@@ -200,8 +208,80 @@ export function planRun(
     devcontainer,
     buildContext: overrides,
     dockerfile,
+    installCommands: composerJson === undefined ? [] : ["composer install --no-interaction"],
     packageList: `${overrides}/packages`,
     runDir: `${overrides}/.run`,
     claimGate: `if ([.labels[].name] | index("ready-for-agent")) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ready-for-agent, or is already assigned") end`,
   };
+}
+
+// Official php images, oldest first. Detection picks the lowest one require.php allows.
+const PHP_VERSIONS = ["8.2", "8.3", "8.4", "8.5"];
+
+// Installed in every Detection image so typical native builds work without an Override.
+const SYSTEM_LIBRARIES = [
+  "build-essential", "pkg-config", "git", "curl", "ca-certificates", "unzip", "zip",
+  "libssl-dev", "zlib1g-dev", "libzip-dev", "libicu-dev", "libxml2-dev", "libxslt1-dev", "libonig-dev",
+  "libcurl4-openssl-dev", "libsqlite3-dev", "libpq-dev", "default-libmysqlclient-dev", "libffi-dev",
+  "libyaml-dev", "libreadline-dev", "libbz2-dev", "liblzma-dev", "libgmp-dev", "libsodium-dev",
+  "libpng-dev", "libjpeg-dev", "libfreetype-dev", "libwebp-dev", "libmagickwand-dev",
+];
+
+type Requires = { require?: Record<string, string>; "require-dev"?: Record<string, string> };
+
+function detectPhp(composerJson: string, composerLock: string | undefined, overridePath: string): { baseSource: string; dockerfile: string } | { stop: string } {
+  let json: Requires, lock: { packages?: Requires[]; "packages-dev"?: Requires[]; platform?: object; "platform-dev"?: object };
+  try {
+    json = JSON.parse(composerJson);
+    lock = composerLock === undefined ? {} : JSON.parse(composerLock);
+  } catch {
+    return { stop: `can't parse composer.json or composer.lock: fix it, or write a toolchain-only Dockerfile at ${overridePath}` };
+  }
+  const declared = [json.require, json["require-dev"], lock.platform, lock["platform-dev"],
+    ...[...(lock.packages ?? []), ...(lock["packages-dev"] ?? [])].map((p) => p.require)];
+  const exts = [...new Set(declared.flatMap((r) => Object.keys(r ?? {})).filter((k) => k.startsWith("ext-")).map((k) => k.slice(4).toLowerCase()))].sort();
+  const constraint = json.require?.php;
+  const php = constraint === undefined ? PHP_VERSIONS.at(-1) : PHP_VERSIONS.find((v) => allows(constraint, v));
+  if (!php) {
+    return { stop: `no supported PHP (${PHP_VERSIONS.join(", ")}) matches require.php "${constraint}": write a toolchain-only Dockerfile at ${overridePath}` };
+  }
+  const lines = [
+    `FROM php:${php}-cli-trixie`,
+    `RUN apt-get update && apt-get install -y --no-install-recommends ${SYSTEM_LIBRARIES.join(" ")} && rm -rf /var/lib/apt/lists/*`,
+    "COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer",
+  ];
+  if (exts.length) {
+    lines.push(
+      "COPY --from=mlocati/php-extension-installer:2 /usr/bin/install-php-extensions /usr/local/bin/",
+      `RUN install-php-extensions ${exts.join(" ")}`,
+    );
+  }
+  return {
+    baseSource: `detected: php ${php}, ${exts.length ? `ext ${exts.join(" ")}, ` : ""}composer`,
+    dockerfile: `${lines.join("\n")}\n`,
+  };
+}
+
+// Whether some x.y.<patch> release satisfies a Composer constraint: "||" or "|" between
+// alternatives, spaces or commas between ANDed terms. ponytail: no hyphen ranges ("8.2 - 8.4").
+function allows(constraint: string, minor: string): boolean {
+  const [maj, min] = minor.split(".").map(Number);
+  const num = (a: number, b = 0, c = 0) => a * 1e6 + b * 1e3 + c;
+  return Array.from({ length: 100 }, (_, patch) => num(maj, min, patch)).some((v) =>
+    constraint.split(/\s*\|\|?\s*/).some((alt) =>
+      alt.trim().split(/\s*,\s*|\s+/).every((term) => {
+        if (term === "*") return true;
+        const m = term.replace(/@\w+$/, "").match(/^(\^|~|>=|<=|>|<|==?|!=)?v?(\d+)(?:\.(\d+|\*))?(?:\.(\d+|\*))?$/);
+        if (!m) return false;
+        const [, op = "", a, b, c] = m;
+        const x = Number(a), y = Number(b ?? 0), z = Number(c ?? 0);
+        const low = num(x, b === "*" ? 0 : y, c === "*" ? 0 : z);
+        if (b === "*") return v >= num(x) && v < num(x + 1);
+        if (c === "*") return v >= num(x, y) && v < num(x, y + 1);
+        if (op === "^") return v >= low && v < num(x + 1);
+        if (op === "~") return v >= low && v < (c === undefined ? num(x + 1) : num(x, y + 1));
+        return { ">=": v >= low, "<=": v <= low, ">": v > low, "<": v < low, "!=": v !== low }[op] ?? v === low;
+      }),
+    ),
+  );
 }

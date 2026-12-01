@@ -125,12 +125,7 @@ await run({
             `gh auth setup-git`, // lets git push over HTTPS with GH_TOKEN
           ].join(" && "),
         },
-        {
-          // ponytail: guesses the package manager from lockfiles; per-Stack installs come with Detection
-          command:
-            "if [ -f composer.json ]; then composer install --no-interaction --no-progress; fi; " +
-            "if [ -f package-lock.json ]; then npm ci; fi",
-        },
+        ...(plan.installCommands.length ? [{ command: plan.installCommands.join(" && "), timeoutMs: 600_000 }] : []),
       ],
     },
   },
