@@ -156,3 +156,48 @@ test("CACHE_DATE sits just above the Claude Code install, below the toolchain", 
   assert.ok(i > lines.findIndex((l) => l.includes("useradd")), "below the agent user");
   assert.match(lines[i + 1], /claude\.ai\/install\.sh/);
 });
+
+const repoFiles = (files: Record<string, string>) => (path: string) => files[path];
+const jsonc = `{
+  // a comment with "quotes" and a , comma
+  "name": "widget // not a comment",
+  "build": { "dockerfile": "Dockerfile", }, /* block */
+}`;
+
+test("a non-compose devcontainer is the Base Image, built as sandcastle-base:<owner>__<repo>", () => {
+  for (const config of [".devcontainer/devcontainer.json", ".devcontainer.json"]) {
+    const p = plan(["acme/widget-api", "1"], env, repoFiles({ [`.repos/acme/widget-api/${config}`]: jsonc }));
+    assert.deepEqual(p.devcontainer, { config, image: "sandcastle-base:acme__widget-api" });
+    assert.equal(p.baseSource, `using devcontainer ${config}`);
+    assert.equal(p.dockerfile.match(/^FROM .*/m)?.[0], "FROM sandcastle-base:acme__widget-api");
+    assert.match(p.dockerfile, /useradd .*agent/);
+  }
+});
+
+test("every Base Image without apt-get fails the build clearly", () => {
+  assert.match(plan(["acme/widget-api", "1"]).dockerfile, /command -v apt-get .*only Debian\/Ubuntu/);
+});
+
+test("an Override wins over a devcontainer", () => {
+  const p = plan(["acme/widget-api", "1"], env, (path) => withOverride(path) ?? repoFiles({ ".repos/acme/widget-api/.devcontainer.json": "{}" })(path));
+  assert.equal(p.devcontainer, undefined);
+  assert.equal(p.baseSource, "using override Dockerfile");
+});
+
+const nothingFound = { stop: "no Base Image for acme/widget-api: write a toolchain-only Dockerfile at .overrides/acme__widget-api/Dockerfile" };
+
+test("a compose devcontainer is ignored", () => {
+  const compose = `{ "dockerComposeFile": ["docker-compose.yml"], // compose\n "service": "app", }`;
+  assert.deepEqual(planRun(["acme/widget-api", "1"], env, repoFiles({ ".repos/acme/widget-api/.devcontainer/devcontainer.json": compose })), nothingFound);
+});
+
+test("skip-devcontainer skips the devcontainer", () => {
+  const read = repoFiles({ ".repos/acme/widget-api/.devcontainer.json": "{}", ".overrides/acme__widget-api/skip-devcontainer": "" });
+  assert.deepEqual(planRun(["acme/widget-api", "1"], env, read), nothingFound);
+});
+
+test("stops on a devcontainer.json that isn't JSON", () => {
+  assert.deepEqual(planRun(["acme/widget-api", "1"], env, repoFiles({ ".repos/acme/widget-api/.devcontainer.json": "{ nope" })), {
+    stop: ".devcontainer.json in acme/widget-api isn't valid JSON(C)",
+  });
+});
