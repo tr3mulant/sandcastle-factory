@@ -5,6 +5,10 @@
 export type RunPlan = {
   repo: string;
   issue: string;
+  // Build with --pull --no-cache. The only refresh; Overrides, the clone and inputs stay as they are.
+  fresh: boolean;
+  // Printed when the build fails twice or the sandbox won't start.
+  freshCommand: string;
   clonePath: string;
   imageName: string;
   ghToken: string;
@@ -72,6 +76,8 @@ RUN echo 'agent ALL=(root) NOPASSWD: /usr/local/bin/add-package' > /etc/sudoers.
   && chmod 440 /etc/sudoers.d/add-package && visudo -c
 USER agent
 
+# Set to today by the run, so Claude Code and the plugins rebuild once a day; layers above stay cached.
+ARG CACHE_DATE
 RUN curl -fsSL https://claude.ai/install.sh | bash
 ENV PATH="/home/agent/.local/bin:$PATH"
 RUN (claude plugin marketplace add anthropics/claude-plugins-official || true) \\
@@ -117,11 +123,12 @@ export function planRun(
   env: Record<string, string | undefined>,
   read: (path: string) => string | undefined,
 ): RunPlan | { stop: string } {
-  const [repo = "", issue = ""] = args;
+  const [repo = "", issue = "", ...rest] = args;
+  const fresh = rest.length === 1 && rest[0] === "--fresh";
   // Both values end up in paths and shell commands, so allow only safe characters.
   const [, owner, name] = repo.match(/^([A-Za-z0-9][A-Za-z0-9-]*)\/([\w.-]+)$/) ?? [];
-  if (!owner || !name || /^\.+$/.test(name) || !/^\d+$/.test(issue)) {
-    return { stop: "usage: npm run work -- <owner>/<repo> <issue-number>" };
+  if (!owner || !name || /^\.+$/.test(name) || !/^\d+$/.test(issue) || (rest.length > 0 && !fresh)) {
+    return { stop: "usage: npm run work -- <owner>/<repo> <issue-number> [--fresh]" };
   }
   // GitHub owners can't contain "_", so the first "__" always marks the boundary.
   const joined = `${owner}__${name}`;
@@ -143,6 +150,8 @@ export function planRun(
   return {
     repo,
     issue,
+    fresh,
+    freshCommand: `npm run work -- ${repo} ${issue} --fresh`,
     clonePath: `.repos/${owner}/${name}`,
     imageName: `sandcastle:${tag}`,
     ghToken,

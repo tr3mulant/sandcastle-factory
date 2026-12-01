@@ -8,7 +8,7 @@ const overrideBase = "FROM debian:trixie-slim\nRUN apt-get update && apt-get ins
 const withOverride = (path: string) => (path === ".overrides/acme__widget-api/Dockerfile" ? overrideBase : undefined);
 const anyOverride = (path: string) => (path.endsWith("/Dockerfile") ? overrideBase : undefined);
 const nothing = () => undefined;
-const usage = "usage: npm run work -- <owner>/<repo> <issue-number>";
+const usage = "usage: npm run work -- <owner>/<repo> <issue-number> [--fresh]";
 
 function plan(args: string[], e: Record<string, string | undefined> = env, read: (path: string) => string | undefined = withOverride) {
   const p = planRun(args, e, read);
@@ -138,4 +138,21 @@ test("Package List merge rejects anything that isn't an apt package name", () =>
 
 test("Package List merge with an empty record leaves the list untouched", () => {
   assert.deepEqual(mergePackageList("git", ""), { list: "git", added: [], rejected: [] });
+});
+
+test("--fresh is accepted and marks the Run Plan fresh", () => {
+  assert.equal(plan(["acme/widget-api", "1"]).fresh, false);
+  assert.equal(plan(["acme/widget-api", "1", "--fresh"]).fresh, true);
+  assert.deepEqual(planRun(["acme/widget-api", "1", "--stale"], env, anyOverride), { stop: usage });
+});
+
+test("the Run Plan carries the filled-in --fresh command to print on failure", () => {
+  assert.equal(plan(["acme/widget-api", "42"]).freshCommand, "npm run work -- acme/widget-api 42 --fresh");
+});
+
+test("CACHE_DATE sits just above the Claude Code install, below the toolchain", () => {
+  const lines = plan(["acme/widget-api", "1"]).dockerfile.split("\n");
+  const i = lines.indexOf("ARG CACHE_DATE");
+  assert.ok(i > lines.findIndex((l) => l.includes("useradd")), "below the agent user");
+  assert.match(lines[i + 1], /claude\.ai\/install\.sh/);
 });

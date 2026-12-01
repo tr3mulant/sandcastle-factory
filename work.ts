@@ -1,6 +1,6 @@
 import { run, claudeCode } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { mergePackageList, planRun, RUN_MOUNT, RUN_RECORD } from "./run-plan.ts";
@@ -37,15 +37,22 @@ if (!readFileSync(exclude, { encoding: "utf8", flag: "a+" }).split("\n").include
 }
 
 console.log(plan.baseSource);
-try {
-  execFileSync(
-    "docker",
-    ["build", "-q", "-t", plan.imageName, "--build-arg", `AGENT_UID=${process.getuid!()}`, "--build-arg", `AGENT_GID=${process.getgid!()}`, "-f", "-", plan.buildContext],
-    { input: plan.dockerfile, stdio: ["pipe", "ignore", "inherit"] },
-  );
-} catch {
-  console.error(`image build failed for ${plan.imageName}`);
-  process.exit(1);
+// Docker's layer cache decides what rebuilds. One identical retry heals network glitches.
+const buildArgs = [
+  "build", "-t", plan.imageName, ...(plan.fresh ? ["--pull", "--no-cache"] : []),
+  "--build-arg", `AGENT_UID=${process.getuid!()}`, "--build-arg", `AGENT_GID=${process.getgid!()}`,
+  "--build-arg", `CACHE_DATE=${new Date().toISOString().slice(0, 10)}`,
+  "-f", "-", plan.buildContext,
+];
+for (let attempt = 1; ; attempt++) {
+  const build = spawnSync("docker", buildArgs, { input: plan.dockerfile, encoding: "utf8" });
+  if (build.status === 0) break;
+  if (attempt === 2) {
+    console.error(`${build.stdout}${build.stderr}${build.error ?? ""}`);
+    console.error(`image build failed twice for ${plan.imageName}. To rebuild from scratch:\n  ${plan.freshCommand}`);
+    process.exit(1);
+  }
+  console.error(`image build failed for ${plan.imageName}, retrying once`);
 }
 
 // The run's record of packages the agent added with add-package, starting empty.
@@ -95,6 +102,9 @@ await run({
       ],
     },
   },
+}).catch((error) => {
+  console.error(`If the sandbox didn't start, rebuild the image from scratch:\n  ${plan.freshCommand}`);
+  throw error;
 }).finally(() => {
   // Also after failed or blocked runs, so the next image keeps what this one was missing.
   const merged = mergePackageList(read(plan.packageList) ?? "", read(record) ?? "");
