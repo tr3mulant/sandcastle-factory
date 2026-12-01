@@ -39,8 +39,14 @@ npm run work -- <owner>/<repo> <issue-number>
 Each run first updates itself: `git pull --ff-only` (so `main` of this repo is what runs; merging a PR is the deploy). It doesn't run `npm ci`: after a dependency change, run it once by hand. Then it:
 
 - clones the target repo into `.repos/<owner>/<repo>` on first use, or fetches `origin` on later runs. The token is passed to git through a one-shot credential helper, so it never lands in the clone's `.git/config` or remote URL. `.sandcastle/` (Sandcastle's scratch folder) is added to the clone's `.git/info/exclude`.
-- builds `sandcastle:<owner>__<repo>` (lowercased; cached, so a second or so when nothing changed) and prints `using override Dockerfile`.
+- builds `sandcastle:<owner>__<repo>` (lowercased) and prints `using override Dockerfile`. Docker's layer cache decides what rebuilds, so a run with nothing changed takes a second or so. Claude Code and the plugin rebuild once a day (a `CACHE_DATE` build arg set to today sits just above their install); the toolchain layers stay cached. A failed build is retried once; a second failure stops the run, shows Docker's output and prints the `--fresh` command to run.
 - branches `agent/issue-<n>` from `origin/HEAD` in a Sandcastle worktree, so the clone's own working tree is never touched.
+
+To refresh the image, add `--fresh`. It's the only refresh: it builds with `--pull --no-cache` and leaves the Override, the `.repos/` clone and everything else alone. The run prints this command for you when the build fails twice or the sandbox won't start.
+
+```
+npm run work -- <owner>/<repo> <issue-number> --fresh
+```
 
 What happens in the sandbox:
 
