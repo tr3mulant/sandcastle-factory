@@ -297,3 +297,95 @@ test("a Package List shows up in the Dockerfile for a Detection base", () => {
   assert.equal(p.baseSource, "detected: php 8.4, composer");
   assert.match(p.dockerfile, /^RUN apt-get update && apt-get install -y ffmpeg && rm -rf/m);
 });
+
+const nodeRepo = (files: Record<string, string>, pkg: object = {}) =>
+  repoFiles(Object.fromEntries(Object.entries({ "package.json": JSON.stringify(pkg), ...files }).map(([f, t]) => [repoFile(f), t])));
+const from = (p: { dockerfile: string }) => p.dockerfile.match(/^FROM .*/m)?.[0];
+
+test("detects a Node repo's version from .nvmrc", () => {
+  const p = plan(["acme/widget-api", "1"], env, nodeRepo({ ".nvmrc": "v24.3.0\n" }));
+  assert.equal(from(p), "FROM node:24-trixie-slim");
+  assert.equal(p.baseSource, "detected: node 24, npm");
+  assert.match(p.dockerfile, /^RUN apt-get update && apt-get install -y .*\blibzip-dev\b/m);
+});
+
+test("takes the Node version from .nvmrc, then .node-version, then engines.node", () => {
+  for (const [files, pkg, tag] of [
+    [{ ".nvmrc": "22", ".node-version": "24.1.0" }, { engines: { node: ">=26" } }, "22"],
+    [{ ".node-version": "24.1.0\n" }, { engines: { node: "^22" } }, "24"],
+    [{}, { engines: { node: ">=20" } }, "22"],
+    [{}, { engines: { node: "^20.19.0 || ^22.12.0 || >=24" } }, "22"],
+    [{}, { engines: { node: ">=24.10 <26" } }, "24"],
+    [{}, { engines: { node: "26.x" } }, "26"],
+    [{ ".nvmrc": "lts/*" }, {}, "26"],
+    [{}, {}, "26"],
+  ] as const) {
+    assert.equal(from(plan(["acme/widget-api", "1"], env, nodeRepo(files, pkg))), `FROM node:${tag}-trixie-slim`, JSON.stringify([files, pkg]));
+  }
+});
+
+test("stops on a Node version no supported image matches, naming the Override path", () => {
+  for (const [files, pkg, source] of [
+    [{ ".nvmrc": "18" }, {}, '.nvmrc "18"'],
+    [{ ".nvmrc": "lts/iron" }, {}, '.nvmrc "lts/iron"'],
+    [{}, { engines: { node: "<20" } }, 'engines.node "<20"'],
+  ] as const) {
+    assert.deepEqual(planRun(["acme/widget-api", "1"], env, nodeRepo(files, pkg)), {
+      stop: `no supported Node (22, 24, 26) matches ${source}: write a toolchain-only Dockerfile at .overrides/acme__widget-api/Dockerfile`,
+    });
+  }
+});
+
+test("a Node repo installs by its lockfile, and skips the install with no lockfile", () => {
+  for (const [lockfile, install] of [
+    ["bun.lock", "bun install --frozen-lockfile"],
+    ["pnpm-lock.yaml", "pnpm install --frozen-lockfile"],
+    ["yarn.lock", "yarn install --immutable"],
+    ["package-lock.json", "npm ci"],
+  ]) {
+    assert.deepEqual(plan(["acme/widget-api", "1"], env, nodeRepo({ [lockfile]: "" })).installCommands, [install], lockfile);
+  }
+  assert.deepEqual(plan(["acme/widget-api", "1"], env, nodeRepo({})).installCommands, []);
+});
+
+test("a bun.lock puts Bun in the image", () => {
+  const p = plan(["acme/widget-api", "1"], env, nodeRepo({ "bun.lock": "" }));
+  assert.equal(p.baseSource, "detected: node 26, bun");
+  assert.match(p.dockerfile, /^COPY --from=oven\/bun:1-slim \/usr\/local\/bin\/bun \/usr\/local\/bin\/bun$/m);
+  assert.doesNotMatch(plan(["acme/widget-api", "1"], env, nodeRepo({})).dockerfile, /oven\/bun|corepack/);
+});
+
+test("packageManager pnpm/yarn is installed through corepack, version included", () => {
+  const p = plan(["acme/widget-api", "1"], env, nodeRepo({ "pnpm-lock.yaml": "" }, { packageManager: "pnpm@9.15.0+sha512.abc123" }));
+  assert.equal(p.baseSource, "detected: node 26, pnpm 9.15.0");
+  assert.match(p.dockerfile, /^RUN .*npm install -g corepack && corepack enable && corepack install -g pnpm@9\.15\.0\+sha512\.abc123\b/m);
+  const yarn = plan(["acme/widget-api", "1"], env, nodeRepo({ "yarn.lock": "" }));
+  assert.equal(yarn.baseSource, "detected: node 26, yarn");
+  assert.match(yarn.dockerfile, /corepack enable/);
+  assert.doesNotMatch(yarn.dockerfile, /corepack install/);
+});
+
+test("stops on a packageManager that isn't name@version", () => {
+  assert.deepEqual(planRun(["acme/widget-api", "1"], env, nodeRepo({}, { packageManager: "pnpm@9; rm -rf /" })), {
+    stop: `package.json packageManager "pnpm@9; rm -rf /" isn't <npm|pnpm|yarn|bun>@<version>: fix it, or write a toolchain-only Dockerfile at .overrides/acme__widget-api/Dockerfile`,
+  });
+});
+
+test("a Laravel + Vite repo gets PHP's FROM, Node copied in, and both installs", () => {
+  const p = plan(["acme/widget-api", "1"], env, nodeRepo({
+    "composer.json": composer({ require: { php: "^8.4" } }),
+    "package-lock.json": "{}",
+    ".nvmrc": "24",
+  }));
+  assert.equal(p.baseSource, "detected: php 8.4, composer, node 24, npm");
+  assert.equal(from(p), "FROM php:8.4-cli-trixie");
+  assert.equal(p.dockerfile.match(/^FROM /gm)?.length, 1);
+  assert.match(p.dockerfile, /^COPY --from=node:24-trixie-slim \/usr\/local\/bin\/node \/usr\/local\/bin\/node$/m);
+  assert.match(p.dockerfile, /^COPY --from=node:24-trixie-slim \/usr\/local\/lib\/node_modules \/usr\/local\/lib\/node_modules$/m);
+  assert.match(p.dockerfile, /^RUN ln -s \.\.\/lib\/node_modules\/npm\/bin\/npm-cli\.js \/usr\/local\/bin\/npm /m);
+  assert.deepEqual(p.installCommands, ["composer install --no-interaction", "npm ci"]);
+});
+
+test("a Node-only repo doesn't copy Node in on top of its own FROM", () => {
+  assert.doesNotMatch(plan(["acme/widget-api", "1"], env, nodeRepo({})).dockerfile, /COPY --from=node/);
+});
