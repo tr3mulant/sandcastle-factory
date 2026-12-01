@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mergePackageList, planRun } from "./run-plan.ts";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { installHook, mergePackageList, planRun, RUN_MOUNT, INSTALL_FAILED } from "./run-plan.ts";
 
 const env = { CLAUDE_CODE_OAUTH_TOKEN: "claude", GH_TOKEN_ACME__WIDGET_API: "gh" };
 const overrideBase = "FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y php-cli\n";
@@ -388,4 +391,16 @@ test("a Laravel + Vite repo gets PHP's FROM, Node copied in, and both installs",
 
 test("a Node-only repo doesn't copy Node in on top of its own FROM", () => {
   assert.doesNotMatch(plan(["acme/widget-api", "1"], env, nodeRepo({})).dockerfile, /COPY --from=node/);
+});
+
+test("the install hook never fails, and leaves the output of a failed install for the prompt", () => {
+  const dir = mkdtempSync(join(tmpdir(), "install-hook-"));
+  execFileSync("sh", ["-c", installHook(["echo 'fine'", "true"], dir)]);
+  assert.deepEqual(readdirSync(dir), []);
+  execFileSync("sh", ["-c", installHook(["echo 'resolving deps'", "echo no such package >&2; exit 3", "echo never"], dir)]);
+  assert.equal(readFileSync(join(dir, INSTALL_FAILED), "utf8"), "resolving deps\nno such package\ninstall exited with status 3\n");
+});
+
+test("the prompt reads the install failure from where the hook leaves it", () => {
+  assert.ok(readFileSync("prompts/work-issue.md", "utf8").includes(`${RUN_MOUNT}/${INSTALL_FAILED}`));
 });

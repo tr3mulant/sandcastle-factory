@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { mergePackageList, parseTarget, planRun, RUN_MOUNT, RUN_RECORD } from "./run-plan.ts";
+import { installHook, mergePackageList, parseTarget, planRun, RUN_MOUNT, RUN_RECORD } from "./run-plan.ts";
 
 function read(path: string) {
   try {
@@ -125,7 +125,7 @@ await run({
             `gh auth setup-git`, // lets git push over HTTPS with GH_TOKEN
           ].join(" && "),
         },
-        ...(plan.installCommands.length ? [{ command: plan.installCommands.join(" && "), timeoutMs: 600_000 }] : []),
+        ...(plan.installCommands.length ? [{ command: installHook(plan.installCommands, RUN_MOUNT), timeoutMs: 600_000 }] : []),
       ],
     },
   },
