@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { planRun } from "./run-plan.ts";
+import { mergePackageList, planRun } from "./run-plan.ts";
 
 const env = { CLAUDE_CODE_OAUTH_TOKEN: "claude", GH_TOKEN_ACME__WIDGET_API: "gh" };
 const overrideBase = "FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y php-cli\n";
 const withOverride = (path: string) => (path === ".overrides/acme__widget-api/Dockerfile" ? overrideBase : undefined);
-const anyOverride = () => overrideBase;
+const anyOverride = (path: string) => (path.endsWith("/Dockerfile") ? overrideBase : undefined);
 const nothing = () => undefined;
-const usage = "usage: npm run work -- <owner>/<repo> <issue-number>";
+const usage = "usage: npm run work -- <owner>/<repo> <issue-number> [--fresh]";
 
 function plan(args: string[], e: Record<string, string | undefined> = env, read: (path: string) => string | undefined = withOverride) {
   const p = planRun(args, e, read);
@@ -75,6 +75,30 @@ test("with no Override, stops and prints the Override path to create", () => {
   });
 });
 
+const withPackages = (packages: string | undefined) => (path: string) =>
+  path === ".overrides/acme__widget-api/packages" ? packages : withOverride(path);
+
+test("a Package List becomes one apt install layer on top of the Base Image", () => {
+  const { dockerfile } = plan(["acme/widget-api", "1"], env, withPackages("# PHP extras\nphp-gd\n\n  php-intl  \n"));
+  assert.match(dockerfile, /^RUN apt-get update && apt-get install -y php-gd php-intl && rm -rf \/var\/lib\/apt\/lists\/\*$/m);
+  assert.ok(dockerfile.indexOf("php-gd") > dockerfile.indexOf("FROM debian:trixie-slim"));
+});
+
+test("no package layer when the Package List is missing, empty or only comments", () => {
+  for (const packages of [undefined, "", "\n  \n# nothing yet\n"]) {
+    assert.equal(plan(["acme/widget-api", "1"], env, withPackages(packages)).dockerfile, plan(["acme/widget-api", "1"]).dockerfile, JSON.stringify(packages));
+    assert.doesNotMatch(plan(["acme/widget-api", "1"], env, withPackages(packages)).dockerfile, /php-gd/);
+  }
+});
+
+test("stops on a Package List line that isn't an apt package name", () => {
+  for (const line of ["php-gd; rm -rf /", "$(id)", "a b", "-o", "Php"]) {
+    assert.deepEqual(planRun(["acme/widget-api", "1"], env, withPackages(`git\n${line}\n`)), {
+      stop: `.overrides/acme__widget-api/packages: not an apt package name: ${line}`,
+    }, line);
+  }
+});
+
 function gate(issueJson: object): string {
   return execFileSync("jq", ["-r", plan(["acme/widget-api", "7"]).claimGate], { input: JSON.stringify(issueJson), stdio: "pipe" }).toString().trim();
 }
@@ -91,13 +115,103 @@ test("claim gate fails an issue that is already assigned", () => {
   assert.throws(() => gate({ labels: [{ name: "ready-for-agent" }], assignees: [{ login: "someone" }] }), /already assigned/);
 });
 
+test("Package List merge appends new names after the dev's lines, comments and order", () => {
+  assert.deepEqual(mergePackageList("# PHP extras\nphp-intl\n\nphp-gd", "libpng-dev\nzlib1g-dev\n"), {
+    list: "# PHP extras\nphp-intl\n\nphp-gd\nlibpng-dev\nzlib1g-dev\n",
+    added: ["libpng-dev", "zlib1g-dev"],
+    rejected: [],
+  });
+  assert.deepEqual(mergePackageList("", "libxml2-dev\n").list, "libxml2-dev\n");
+});
+
+test("Package List merge skips existing names and duplicates", () => {
+  const merged = mergePackageList("php-gd\n# libpng-dev is commented out\n", "php-gd\nlibpng-dev\n  libpng-dev  \nphp-gd\n");
+  assert.equal(merged.list, "php-gd\n# libpng-dev is commented out\nlibpng-dev\n");
+  assert.deepEqual(merged.added, ["libpng-dev"]);
+});
+
+test("Package List merge rejects anything that isn't an apt package name", () => {
+  const bad = ["php-gd; rm -rf /", "$(id)", "`id`", "a b", "-o", "Php", "../etc/passwd", "/usr/bin/x", "x", "# comment"];
+  const merged = mergePackageList("git\n", ["", ...bad, "", "   "].join("\n"));
+  assert.deepEqual(merged, { list: "git\n", added: [], rejected: bad });
+});
+
+test("Package List merge with an empty record leaves the list untouched", () => {
+  assert.deepEqual(mergePackageList("git", ""), { list: "git", added: [], rejected: [] });
+});
+
+test("--fresh is accepted and marks the Run Plan fresh", () => {
+  assert.equal(plan(["acme/widget-api", "1"]).fresh, false);
+  assert.equal(plan(["acme/widget-api", "1", "--fresh"]).fresh, true);
+  assert.deepEqual(planRun(["acme/widget-api", "1", "--stale"], env, anyOverride), { stop: usage });
+});
+
+test("the Run Plan carries the filled-in --fresh command to print on failure", () => {
+  assert.equal(plan(["acme/widget-api", "42"]).freshCommand, "npm run work -- acme/widget-api 42 --fresh");
+});
+
+test("CACHE_DATE sits just above the Claude Code install, below the toolchain", () => {
+  const lines = plan(["acme/widget-api", "1"]).dockerfile.split("\n");
+  const i = lines.indexOf("ARG CACHE_DATE");
+  assert.ok(i > lines.findIndex((l) => l.includes("useradd")), "below the agent user");
+  assert.match(lines[i + 1], /claude\.ai\/install\.sh/);
+});
+
+const repoFiles = (files: Record<string, string>) => (path: string) => files[path];
+const jsonc = `{
+  // a comment with "quotes" and a , comma
+  "name": "widget // not a comment",
+  "build": { "dockerfile": "Dockerfile", }, /* block */
+}`;
+
+test("a non-compose devcontainer is the Base Image, built as sandcastle-base:<owner>__<repo>", () => {
+  for (const config of [".devcontainer/devcontainer.json", ".devcontainer.json"]) {
+    const p = plan(["acme/widget-api", "1"], env, repoFiles({ [`.repos/acme/widget-api/${config}`]: jsonc }));
+    assert.deepEqual(p.devcontainer, { config, image: "sandcastle-base:acme__widget-api" });
+    assert.equal(p.baseSource, `using devcontainer ${config}`);
+    assert.equal(p.dockerfile.match(/^FROM .*/m)?.[0], "FROM sandcastle-base:acme__widget-api");
+    assert.match(p.dockerfile, /useradd .*agent/);
+  }
+});
+
+test("every Base Image without apt-get fails the build clearly", () => {
+  assert.match(plan(["acme/widget-api", "1"]).dockerfile, /command -v apt-get .*only Debian\/Ubuntu/);
+});
+
+test("an Override wins over a devcontainer", () => {
+  const p = plan(["acme/widget-api", "1"], env, (path) => withOverride(path) ?? repoFiles({ ".repos/acme/widget-api/.devcontainer.json": "{}" })(path));
+  assert.equal(p.devcontainer, undefined);
+  assert.equal(p.baseSource, "using override Dockerfile");
+});
+
+const phpManifest = { ".repos/acme/widget-api/composer.json": JSON.stringify({ require: { php: "^8.4" } }) };
+
+test("a compose devcontainer is ignored, falling through to Detection", () => {
+  const compose = `{ "dockerComposeFile": ["docker-compose.yml"], // compose\n "service": "app", }`;
+  const p = plan(["acme/widget-api", "1"], env, repoFiles({ ".repos/acme/widget-api/.devcontainer/devcontainer.json": compose, ...phpManifest }));
+  assert.equal(p.devcontainer, undefined);
+  assert.equal(p.baseSource, "detected: php 8.4, composer");
+});
+
+test("skip-devcontainer skips the devcontainer, falling through to Detection", () => {
+  const read = repoFiles({ ".repos/acme/widget-api/.devcontainer.json": "{}", ".overrides/acme__widget-api/skip-devcontainer": "", ...phpManifest });
+  const p = plan(["acme/widget-api", "1"], env, read);
+  assert.equal(p.devcontainer, undefined);
+  assert.equal(p.baseSource, "detected: php 8.4, composer");
+});
+
+test("stops on a devcontainer.json that isn't JSON", () => {
+  assert.deepEqual(planRun(["acme/widget-api", "1"], env, repoFiles({ ".repos/acme/widget-api/.devcontainer.json": "{ nope" })), {
+    stop: ".devcontainer.json in acme/widget-api isn't valid JSON(C)",
+  });
+});
+
 // A fixture Target Repo (plus Overrides) as a map of factory-relative paths.
-const files = (map: Record<string, string>) => (path: string) => map[path];
 const repoFile = (name: string) => `.repos/acme/widget-api/${name}`;
 const composer = (json: object) => JSON.stringify(json);
 
 test("detects a PHP repo with no ext-* from composer.json's require.php", () => {
-  const p = plan(["acme/widget-api", "1"], env, files({ [repoFile("composer.json")]: composer({ require: { php: "^8.4" } }) }));
+  const p = plan(["acme/widget-api", "1"], env, repoFiles({ [repoFile("composer.json")]: composer({ require: { php: "^8.4" } }) }));
   assert.equal(p.baseSource, "detected: php 8.4, composer");
   assert.equal(p.dockerfile.match(/^FROM .*/m)?.[0], "FROM php:8.4-cli-trixie");
   assert.match(p.dockerfile, /^COPY --from=composer:2 /m);
@@ -106,7 +220,7 @@ test("detects a PHP repo with no ext-* from composer.json's require.php", () => 
 });
 
 const phpRepo = (require: object, lock?: object) =>
-  files({ [repoFile("composer.json")]: composer({ require }), ...(lock && { [repoFile("composer.lock")]: composer(lock) }) });
+  repoFiles({ [repoFile("composer.json")]: composer({ require }), ...(lock && { [repoFile("composer.lock")]: composer(lock) }) });
 
 test("maps require.php to the lowest supported PHP version it allows", () => {
   for (const [constraint, version] of [
@@ -155,7 +269,7 @@ test("a Detection image always installs the common system libraries", () => {
 });
 
 test("an Override Dockerfile still wins over Detection", () => {
-  const p = plan(["acme/widget-api", "1"], env, files({
+  const p = plan(["acme/widget-api", "1"], env, repoFiles({
     ".overrides/acme__widget-api/Dockerfile": overrideBase,
     [repoFile("composer.json")]: composer({ require: { php: "^7.4" } }),
   }));
@@ -165,7 +279,7 @@ test("an Override Dockerfile still wins over Detection", () => {
 
 test("a PHP repo installs its dependencies with Composer, under any Base Image", () => {
   assert.deepEqual(plan(["acme/widget-api", "1"], env, phpRepo({ php: "^8.4" })).installCommands, ["composer install --no-interaction"]);
-  assert.deepEqual(plan(["acme/widget-api", "1"], env, files({
+  assert.deepEqual(plan(["acme/widget-api", "1"], env, repoFiles({
     ".overrides/acme__widget-api/Dockerfile": overrideBase,
     [repoFile("composer.json")]: composer({}),
   })).installCommands, ["composer install --no-interaction"]);
@@ -173,7 +287,13 @@ test("a PHP repo installs its dependencies with Composer, under any Base Image",
 });
 
 test("stops on a composer.json that isn't JSON", () => {
-  assert.deepEqual(planRun(["acme/widget-api", "1"], env, files({ [repoFile("composer.json")]: "{" })), {
+  assert.deepEqual(planRun(["acme/widget-api", "1"], env, repoFiles({ [repoFile("composer.json")]: "{" })), {
     stop: "can't parse composer.json or composer.lock: fix it, or write a toolchain-only Dockerfile at .overrides/acme__widget-api/Dockerfile",
   });
+});
+
+test("a Package List shows up in the Dockerfile for a Detection base", () => {
+  const p = plan(["acme/widget-api", "1"], env, repoFiles({ ...phpManifest, ".overrides/acme__widget-api/packages": "ffmpeg\n" }));
+  assert.equal(p.baseSource, "detected: php 8.4, composer");
+  assert.match(p.dockerfile, /^RUN apt-get update && apt-get install -y ffmpeg && rm -rf/m);
 });

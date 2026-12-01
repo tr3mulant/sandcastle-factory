@@ -5,25 +5,62 @@
 export type RunPlan = {
   repo: string;
   issue: string;
+  // Build with --pull --no-cache. The only refresh; Overrides, the clone and inputs stay as they are.
+  fresh: boolean;
+  // Printed when the build fails twice or the sandbox won't start.
+  freshCommand: string;
   clonePath: string;
   imageName: string;
-  overrides: string;
   ghToken: string;
   claudeToken: string;
   baseSource: string;
-  // Folder sent to docker build; none for Detection, which copies nothing from the repo.
-  buildContext?: string;
+  // Set when the Base Image is the Target Repo's devcontainer: build it first with `devcontainer build`.
+  devcontainer?: { config: string; image: string };
+  buildContext: string;
   dockerfile: string;
   // One dependency install per detected Stack, run when the sandbox starts.
   installCommands: string[];
+  packageList: string;
+  // Host folder, cleared each run, mounted at RUN_MOUNT; add-package records into it.
+  runDir: string;
   // jq program for the claim gate: passes only if the issue is ready-for-agent and unassigned.
   claimGate: string;
 };
 
+export const RUN_MOUNT = "/home/agent/.factory-run";
+export const RUN_RECORD = "packages-added";
+
+// The agent's only sudo: installs Debian packages by name and records the ones that weren't
+// already installed. A name must start with [a-z0-9] and be 2+ characters of [a-z0-9+.-], so no
+// option, path or shell character ever reaches apt.
+const ADD_PACKAGE = `#!/bin/sh
+set -u
+export DEBIAN_FRONTEND=noninteractive
+[ $# -gt 0 ] || { echo "usage: sudo add-package <package>..." >&2; exit 2; }
+for p in "$@"; do
+  case $p in
+    ?|[!a-z0-9]*|*[!a-z0-9+.-]*) echo "add-package: not an apt package name: $p" >&2; exit 2 ;;
+  esac
+done
+apt-get update -qq || exit 1
+status=0
+for p in "$@"; do
+  if dpkg-query -W -f='\${Status}' -- "$p" 2>/dev/null | grep -qx 'install ok installed'; then
+    echo "add-package: $p is already installed"
+  elif apt-get install -y -- "$p"; then
+    printf '%s\\n' "$p" >> ${RUN_MOUNT}/${RUN_RECORD}
+  else
+    status=1
+  fi
+done
+exit $status
+`;
+
 // Shared by every Base Image (Debian/Ubuntu only). Build args AGENT_UID/AGENT_GID are the host's.
 const FACTORY_LAYER = `
 USER root
-RUN apt-get update && apt-get install -y ca-certificates git curl jq unzip \\
+RUN command -v apt-get >/dev/null || { echo "the Base Image has no apt-get: only Debian/Ubuntu bases are supported" >&2; exit 1; }
+RUN apt-get update && apt-get install -y ca-certificates git curl jq unzip sudo \\
   && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg \\
   && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \\
   && apt-get update && apt-get install -y gh \\
@@ -36,8 +73,16 @@ ARG AGENT_GID=1000
 RUN u=$(getent passwd "$AGENT_UID" | cut -d: -f1); if [ -n "$u" ]; then userdel "$u"; fi \\
   && groupadd -o -g "$AGENT_GID" agent \\
   && useradd -u "$AGENT_UID" -g "$AGENT_GID" -m -d /home/agent -s /bin/bash agent
+
+COPY --chmod=755 <<'EOF' /usr/local/bin/add-package
+${ADD_PACKAGE}EOF
+# Sudo allows exactly this path; any arguments go to add-package, which validates them.
+RUN echo 'agent ALL=(root) NOPASSWD: /usr/local/bin/add-package' > /etc/sudoers.d/add-package \\
+  && chmod 440 /etc/sudoers.d/add-package && visudo -c
 USER agent
 
+# Set to today by the run, so Claude Code and the plugins rebuild once a day; layers above stay cached.
+ARG CACHE_DATE
 RUN curl -fsSL https://claude.ai/install.sh | bash
 ENV PATH="/home/agent/.local/bin:$PATH"
 RUN (claude plugin marketplace add anthropics/claude-plugins-official || true) \\
@@ -48,17 +93,54 @@ WORKDIR /home/agent
 ENTRYPOINT ["sleep", "infinity"]
 `;
 
-// The part of the plan that needs no files: enough to clone or fetch the Target Repo, which
-// has to happen before planRun can read it.
-export function planTarget(
+// The Factory Layer, plus one apt install layer from the dev's Package List (one name per line,
+// blank lines and # comments ignored) on top of any Base Image. Names end up in a RUN line, so
+// anything that isn't a Debian package name stops the run.
+const APT_NAME = /^[a-z0-9][a-z0-9+.-]+$/;
+const listNames = (text: string) => text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+
+function buildDockerfile(base: string, packagesPath: string, packages = ""): string | { stop: string } {
+  const names = listNames(packages);
+  const bad = names.find((n) => !APT_NAME.test(n));
+  if (bad !== undefined) return { stop: `${packagesPath}: not an apt package name: ${bad}` };
+  const layer = names.length
+    ? `\n# Package List\nUSER root\nRUN apt-get update && apt-get install -y ${names.join(" ")} && rm -rf /var/lib/apt/lists/*\nUSER agent\n`
+    : "";
+  return `${base}\n${FACTORY_LAYER}${layer}`;
+}
+
+// The Package List merge: the trust boundary for the run's record, which the agent's user can
+// write. Appends valid new names after the dev's lines, untouched; reports anything else.
+export function mergePackageList(list: string, record: string): { list: string; added: string[]; rejected: string[] } {
+  const known = new Set(listNames(list));
+  const added: string[] = [];
+  const rejected: string[] = [];
+  for (const name of record.split("\n").map((l) => l.trim()).filter(Boolean)) {
+    if (!APT_NAME.test(name)) rejected.push(name);
+    else if (!known.has(name)) known.add(name), added.push(name);
+  }
+  if (!added.length) return { list, added, rejected };
+  return { list: `${list}${list && !list.endsWith("\n") ? "\n" : ""}${added.join("\n")}\n`, added, rejected };
+}
+
+// devcontainer.json is JSONC: drop comments, then trailing commas, leaving strings alone.
+function parseJsonc(text: string): unknown {
+  const string = /"(?:\\.|[^"\\])*"/.source;
+  const noComments = text.replace(new RegExp(`(${string})|//[^\\n]*|/\\*[\\s\\S]*?\\*/`, "g"), (_, s) => s ?? "");
+  return JSON.parse(noComments.replace(new RegExp(`(${string})|,(?=\\s*[}\\]])`, "g"), (_, s) => s ?? ""));
+}
+
+// The command line and tokens alone: enough to clone the Target Repo before planRun reads it.
+export function parseTarget(
   args: readonly string[],
   env: Record<string, string | undefined>,
-): Pick<RunPlan, "repo" | "issue" | "clonePath" | "imageName" | "overrides" | "ghToken" | "claudeToken"> | { stop: string } {
-  const [repo = "", issue = ""] = args;
+): Pick<RunPlan, "repo" | "issue" | "fresh" | "ghToken" | "claudeToken" | "clonePath"> & { tag: string } | { stop: string } {
+  const [repo = "", issue = "", ...rest] = args;
+  const fresh = rest.length === 1 && rest[0] === "--fresh";
   // Both values end up in paths and shell commands, so allow only safe characters.
   const [, owner, name] = repo.match(/^([A-Za-z0-9][A-Za-z0-9-]*)\/([\w.-]+)$/) ?? [];
-  if (!owner || !name || /^\.+$/.test(name) || !/^\d+$/.test(issue)) {
-    return { stop: "usage: npm run work -- <owner>/<repo> <issue-number>" };
+  if (!owner || !name || /^\.+$/.test(name) || !/^\d+$/.test(issue) || (rest.length > 0 && !fresh)) {
+    return { stop: "usage: npm run work -- <owner>/<repo> <issue-number> [--fresh]" };
   }
   // GitHub owners can't contain "_", so the first "__" always marks the boundary.
   const joined = `${owner}__${name}`;
@@ -68,29 +150,67 @@ export function planTarget(
   if (!ghToken || !claudeToken) return { stop: `.env needs CLAUDE_CODE_OAUTH_TOKEN and ${tokenVar} (or GH_TOKEN)` };
   const tag = joined.toLowerCase();
   if (tag.length > 128) return { stop: `image tag ${tag} is over Docker's 128-character limit` };
-  return { repo, issue, clonePath: `.repos/${owner}/${name}`, imageName: `sandcastle:${tag}`, overrides: `.overrides/${tag}`, ghToken, claudeToken };
+  return { repo, issue, fresh, tag, ghToken, claudeToken, clonePath: `.repos/${owner}/${name}` };
 }
 
+// read() sees the factory checkout; the Target Repo's files are under clonePath.
 export function planRun(
   args: readonly string[],
   env: Record<string, string | undefined>,
   read: (path: string) => string | undefined,
 ): RunPlan | { stop: string } {
-  const target = planTarget(args, env);
+  const target = parseTarget(args, env);
   if ("stop" in target) return target;
-  const { repo, issue, clonePath, overrides } = target;
-  const override = read(`${overrides}/Dockerfile`);
+  const { repo, issue, fresh, tag, ghToken, claudeToken, clonePath } = target;
+  const overrides = `.overrides/${tag}`;
+  let base = read(`${overrides}/Dockerfile`);
+  let baseSource = "using override Dockerfile";
+  let devcontainer: RunPlan["devcontainer"];
+  if (base === undefined && read(`${overrides}/skip-devcontainer`) === undefined) {
+    for (const config of [".devcontainer/devcontainer.json", ".devcontainer.json"]) {
+      const text = read(`${clonePath}/${config}`);
+      if (text === undefined) continue;
+      let json: { dockerComposeFile?: unknown };
+      try {
+        json = parseJsonc(text) as typeof json;
+      } catch {
+        return { stop: `${config} in ${repo} isn't valid JSON(C)` };
+      }
+      if (json?.dockerComposeFile !== undefined) break; // compose devcontainers aren't supported
+      devcontainer = { config, image: `sandcastle-base:${tag}` };
+      base = `FROM ${devcontainer.image}`;
+      baseSource = `using devcontainer ${config}`;
+      break;
+    }
+  }
   const composerJson = read(`${clonePath}/composer.json`);
-  let base: { baseSource: string; buildContext?: string; dockerfile: string } | { stop: string };
-  if (override !== undefined) base = { baseSource: "using override Dockerfile", buildContext: overrides, dockerfile: override };
-  else if (composerJson !== undefined) base = detectPhp(composerJson, read(`${clonePath}/composer.lock`), `${overrides}/Dockerfile`);
-  else base = { stop: `no Base Image for ${repo}: write a toolchain-only Dockerfile at ${overrides}/Dockerfile` };
-  if ("stop" in base) return base;
+  if (base === undefined && composerJson !== undefined) {
+    const detected = detectPhp(composerJson, read(`${clonePath}/composer.lock`), `${overrides}/Dockerfile`);
+    if ("stop" in detected) return detected;
+    ({ baseSource, dockerfile: base } = detected);
+  }
+  if (base === undefined) {
+    return { stop: `no Base Image for ${repo}: write a toolchain-only Dockerfile at ${overrides}/Dockerfile` };
+  }
+  // Every Base Image (Override, devcontainer or Detection) goes through buildDockerfile.
+  const dockerfile = buildDockerfile(base, `${overrides}/packages`, read(`${overrides}/packages`));
+  if (typeof dockerfile !== "string") return dockerfile;
   return {
-    ...target,
-    ...base,
+    repo,
+    issue,
+    fresh,
+    freshCommand: `npm run work -- ${repo} ${issue} --fresh`,
+    clonePath,
+    imageName: `sandcastle:${tag}`,
+    ghToken,
+    claudeToken,
+    baseSource,
+    devcontainer,
+    buildContext: overrides,
+    dockerfile,
     installCommands: composerJson === undefined ? [] : ["composer install --no-interaction"],
-    dockerfile: `${base.dockerfile}\n${FACTORY_LAYER}`,
+    packageList: `${overrides}/packages`,
+    runDir: `${overrides}/.run`,
     claimGate: `if ([.labels[].name] | index("ready-for-agent")) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ready-for-agent, or is already assigned") end`,
   };
 }
@@ -109,7 +229,7 @@ const SYSTEM_LIBRARIES = [
 
 type Requires = { require?: Record<string, string>; "require-dev"?: Record<string, string> };
 
-function detectPhp(composerJson: string, composerLock: string | undefined, overridePath: string) {
+function detectPhp(composerJson: string, composerLock: string | undefined, overridePath: string): { baseSource: string; dockerfile: string } | { stop: string } {
   let json: Requires, lock: { packages?: Requires[]; "packages-dev"?: Requires[]; platform?: object; "platform-dev"?: object };
   try {
     json = JSON.parse(composerJson);
