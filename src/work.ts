@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
-import { installHook, mergePackageList, parseTarget, planRun } from "./run-plan.ts";
+import { installHook, mergePackageList, planRun } from "./run-plan.ts";
 import { isStop, type Stop } from "./stop.ts";
+import { parseTarget } from "./target.ts";
 
 // A reason the run can't go ahead: main prints only its message.
 export class StopError extends Error {}
@@ -179,7 +180,7 @@ export async function work(args: readonly string[], env: Record<string, string |
         // Sandbox hooks run in parallel, so each entry chains its own steps with &&.
         onSandboxReady: [
           {
-            // Gate + claim, before the agent starts. Fails the run unless a human approved the
+            // The Claim Gate, before the agent starts. Fails the run unless a human approved the
             // issue (ready-for-agent) and nobody has claimed it (no assignee). The marker comes
             // first, so it's there however the gate ends.
             command: [

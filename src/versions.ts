@@ -7,8 +7,9 @@ const cmp = (a: Version, b: Version) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2
 const ZERO: Version = [0, 0, 0];
 const ALL: Range[] = [{ lo: ZERO }];
 
-// One term's ranges. A partial version pads with zeros ("8.4" is 8.4.0), as Composer reads it;
-// "~" is Composer's (~1.2 allows <2.0), and npm's narrower ~1.2 (<1.3) is read the same way.
+// One term's ranges. A partial version pads with zeros ("8.4" is 8.4.0), as Composer reads it.
+// ponytail: "~" is Composer's (~1.2 allows <2.0) for npm too, where ~1.2 means <1.3. Harmless
+// while Node's lines are majors (both stay under 2.0); pass the dialect in if npm ever gets x.y lines.
 function term(text: string): Range[] {
   if (/^[*xX]$/.test(text)) return ALL;
   const m = text.match(/^(\^|~=?|>=|<=|>|<|={1,3}|!=)?v?(\d+)(?:\.(\d+|[*xX]))?(?:\.(\d+|[*xX]))?(?:[-+@].*)?$/);

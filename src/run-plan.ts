@@ -9,7 +9,6 @@ import { isStop, type Stop } from "./stop.ts";
 import { parseTarget, type Target } from "./target.ts";
 
 export { mergePackageList } from "./package-list.ts";
-export { parseTarget } from "./target.ts";
 
 // A file the factory shares with the sandbox: its path on the host (relative to the factory
 // checkout) and inside the sandbox.
@@ -46,7 +45,7 @@ export type RunPlan = {
     started: Shared;
     // One dependency install per detected Stack, run when the sandbox starts.
     installCommands: string[];
-    // jq program for the claim gate: passes only if the issue is ready-for-agent and unassigned.
+    // jq program for the Claim Gate: passes only if the issue is ready-for-agent and unassigned.
     claimGate: string;
   };
 };
