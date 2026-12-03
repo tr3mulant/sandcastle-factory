@@ -110,6 +110,14 @@ export async function work(args: readonly string[], env: Record<string, string |
     }
   }
 
+  // The run's record of packages the agent added with add-package, starting empty. Cleared before
+  // any build: .run/ sits in the build context, and the last run's agent could leave anything there.
+  const runDir = at(plan.run.dir.host);
+  const record = at(plan.run.record.host);
+  rmSync(runDir, { recursive: true, force: true });
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(record, "");
+
   console.log(plan.base.source);
   if (plan.base.devcontainer) {
     // devcontainer build sees origin/HEAD, not the clone's working tree. A checkout, not git
@@ -131,7 +139,6 @@ export async function work(args: readonly string[], env: Record<string, string |
       rmSync(scratch, { recursive: true, force: true });
     }
   }
-  mkdirSync(at(plan.image.context), { recursive: true }); // a devcontainer base may have no Overrides folder yet
   build(plan.image.name, "docker", [
     // sandcastle-base:* only exists locally, so it can't be pulled; devcontainer build --no-cache refreshed it.
     "build", "-t", plan.image.name, ...(fresh ? [...(plan.base.devcontainer ? [] : ["--pull"]), "--no-cache"] : []),
@@ -139,13 +146,6 @@ export async function work(args: readonly string[], env: Record<string, string |
     "--build-arg", `CACHE_DATE=${new Date().toISOString().slice(0, 10)}`,
     "--build-context", `factory=${FACTORY_CONTEXT}`, "-f", "-", at(plan.image.context),
   ], plan.image.dockerfile);
-
-  // The run's record of packages the agent added with add-package, starting empty.
-  const runDir = at(plan.run.dir.host);
-  const record = at(plan.run.record.host);
-  rmSync(runDir, { recursive: true, force: true });
-  mkdirSync(runDir, { recursive: true });
-  writeFileSync(record, "");
 
   await deps.run({
     name: `${repo}#${issue}`,

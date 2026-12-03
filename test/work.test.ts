@@ -174,3 +174,11 @@ test("S1: the devcontainer workspace includes export-ignored files", async () =>
   assert.equal(s.faked("devcontainer.1.config"), "yes\n");
   assert.equal(execFileSync("git", ["-C", s.clone, "status", "--porcelain"]).toString(), "", "the clone's index and tree are untouched");
 });
+
+test("M2: the previous run's .run/ isn't sent to the next build", async () => {
+  const s = setup({ "composer.json": composerJson });
+  mkdirSync(join(s.root, ".overrides/acme__widget-api/.run"), { recursive: true });
+  writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/left-over"), "x");
+  await s.work();
+  assert.doesNotMatch(s.faked("docker.1.context"), /left-over/);
+});
