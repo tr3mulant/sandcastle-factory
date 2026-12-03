@@ -29,6 +29,8 @@ export type RunPlan = {
     // The Overrides folder, so an Override Dockerfile can COPY its own files.
     context: string;
     packageList: string;
+    // The Package List's names, installed in their own layer on top.
+    packages: string[];
   };
   run: {
     // Cleared each run, mounted into the sandbox; add-package records into it.
@@ -98,7 +100,7 @@ export function planRun(
     target,
     base: { source: base.source, devcontainer: base.devcontainer },
     // Every Base Image (Override, devcontainer or Detection) gets the Factory Layer.
-    image: { name: `sandcastle:${tag}`, dockerfile: buildDockerfile(base.dockerfile, packages), context: overrides, packageList },
+    image: { name: `sandcastle:${tag}`, dockerfile: buildDockerfile(base.dockerfile, packages), context: overrides, packageList, packages },
     run: {
       dir,
       record: shared(RUN_RECORD),

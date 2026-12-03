@@ -89,7 +89,7 @@ export async function work(args: readonly string[], env: Record<string, string |
 
   // Docker's layer cache decides what rebuilds. One identical retry heals network glitches.
   // Output goes to a log beside Sandcastle's, never into memory; a second failure shows its end.
-  function build(image: string, command: string, buildArgs: string[], input?: string) {
+  function build(image: string, command: string, buildArgs: string[], { input, hint }: { input?: string; hint?: string } = {}) {
     const log = join(clone, ".sandcastle/logs", `build-${image.replace(/[:/]/g, "-")}.log`);
     mkdirSync(dirname(log), { recursive: true });
     for (let attempt = 1; ; attempt++) {
@@ -103,6 +103,7 @@ export async function work(args: readonly string[], env: Record<string, string |
           ...(tail ? [tail] : []),
           ...(result.error ? [String(result.error)] : []),
           `image build failed twice for ${plan.image.name}. Full output: ${log}`,
+          ...(hint ? [hint] : []),
           `To rebuild from scratch:\n  ${freshCommand}`,
         ].join("\n"));
       }
@@ -145,7 +146,11 @@ export async function work(args: readonly string[], env: Record<string, string |
     "--build-arg", `AGENT_UID=${process.getuid!()}`, "--build-arg", `AGENT_GID=${process.getgid!()}`,
     "--build-arg", `CACHE_DATE=${new Date().toISOString().slice(0, 10)}`,
     "--build-context", `factory=${FACTORY_CONTEXT}`, "-f", "-", at(plan.image.context),
-  ], plan.image.dockerfile);
+  ], {
+    input: plan.image.dockerfile,
+    // A name that passes validation can still not exist in apt, and --fresh never touches the list.
+    hint: plan.image.packages.length ? `If the failure is in the Package List layer, edit ${at(plan.image.packageList)}` : undefined,
+  });
 
   await deps.run({
     name: `${repo}#${issue}`,

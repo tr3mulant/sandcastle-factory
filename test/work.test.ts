@@ -182,3 +182,16 @@ test("M2: the previous run's .run/ isn't sent to the next build", async () => {
   await s.work();
   assert.doesNotMatch(s.faked("docker.1.context"), /left-over/);
 });
+
+test("M3: a build that fails twice with a Package List names the list to edit", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FAKE_FAIL: "2" } });
+  mkdirSync(join(s.root, ".overrides/acme__widget-api"), { recursive: true });
+  writeFileSync(join(s.root, ".overrides/acme__widget-api/packages"), "no-such-package\n");
+  await assert.rejects(s.work(), (e: Error) =>
+    e.message.includes(`If the failure is in the Package List layer, edit ${join(s.root, ".overrides/acme__widget-api/packages")}`));
+});
+
+test("M3: without a Package List, a failed build doesn't mention one", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FAKE_FAIL: "2" } });
+  await assert.rejects(s.work(), (e: Error) => !e.message.includes("Package List"));
+});
