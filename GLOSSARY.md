@@ -35,3 +35,11 @@ _Avoid_: config, customization
 **Package List**:
 The extra system packages a Target Repo's Sandbox Image installs, kept with its Overrides and grown by the agent as it finds gaps.
 _Avoid_: extra packages, deps file
+
+**Run Plan**:
+Everything one run needs, worked out up front from the command line, the Overrides and the Target Repo's files, or the reason the run can't go ahead.
+_Avoid_: run config, job spec
+
+**Claim Gate**:
+The check at sandbox start that lets an agent take an issue only if a human marked it `ready-for-agent` and nobody is assigned; passing it claims the issue.
+_Avoid_: approval check, lock

@@ -1,6 +1,6 @@
 # sandcastle-factory
 
-Runs Claude Code agents on GitHub issues, one sandboxed Docker container per task, using [Sandcastle](https://github.com/mattpocock/sandcastle). It runs on an isolated homelab VM. No orchestration files go into target repos, and no target repos are listed in this one.
+Runs Claude Code agents on GitHub issues, one sandboxed Docker container per task, using [Sandcastle](https://github.com/mattpocock/sandcastle). It runs on an isolated homelab VM. No orchestration files go into Target Repos, and no Target Repos are listed in this one.
 
 ## First run
 
@@ -12,13 +12,13 @@ Create `.env` (gitignored) with:
 
 ```
 CLAUDE_CODE_OAUTH_TOKEN=...          # from `claude setup-token`
-GH_TOKEN=...                         # one token for every target repo, or:
+GH_TOKEN=...                         # one token for every Target Repo, or:
 GH_TOKEN_<OWNER>__<REPO>=...         # a fine-grained token for one repo, e.g. GH_TOKEN_ACME__WIDGET_API for acme/widget-api
 ```
 
 `CLAUDE_CODE_OAUTH_TOKEN` starts with `sk-ant-oat01-` and uses your Claude subscription. Use the token `claude setup-token` prints at the end, not the browser login code it asks for along the way. An API key (`sk-ant-api03-`) won't be picked up. Repo token permissions: Contents, Issues and Pull requests read/write. The per-repo name is owner and repo joined with `__`, uppercased, with any other character turned into `_`; it wins over `GH_TOKEN` when both are set.
 
-The factory picks the target repo's Base Image (its toolchain), first match wins:
+The factory picks the Target Repo's Base Image (its toolchain), first match wins:
 
 1. **Override:** a toolchain-only Dockerfile you wrote at `.overrides/<owner>__<repo>/Dockerfile` (gitignored). That folder is also the build context, so the Dockerfile can `COPY` files next to it.
 2. **Devcontainer:** the repo's own `.devcontainer/devcontainer.json` (or `.devcontainer.json`). It's built every run with `devcontainer build` (installed by `npm install`) as `sandcastle-base:<owner>__<repo>`, with no lifecycle commands and no UID remap. Compose-based devcontainers (`dockerComposeFile`) are ignored. A failed devcontainer build stops the run; it never falls back. To skip a devcontainer that's broken or not meant for you, create an empty `.overrides/<owner>__<repo>/skip-devcontainer` file.
@@ -45,7 +45,7 @@ To add system packages without writing a Dockerfile, list them in `.overrides/<o
 
 The agent grows the list too: its only sudo command is `sudo add-package <pkg>...`, which installs packages and records them in `.overrides/<owner>__<repo>/.run/` (cleared each run). When the run ends, even if it failed, valid new names are appended after your lines and printed as `added to Package List: ...`.
 
-Protect the target repo's default branch so it only accepts PRs (admins included).
+Protect the Target Repo's default branch so it only accepts PRs (admins included).
 
 ## Run one issue
 
@@ -55,11 +55,11 @@ npm run work -- <owner>/<repo> <issue-number>
 
 Each run first updates itself: `git pull --ff-only` (so `main` of this repo is what runs; merging a PR is the deploy). It doesn't run `npm ci`: after a dependency change, run it once by hand. Then it:
 
-- clones the target repo into `.repos/<owner>/<repo>` on first use, or fetches `origin` on later runs. The token is passed to git through a one-shot credential helper, so it never lands in the clone's `.git/config` or remote URL. `.sandcastle/` (Sandcastle's scratch folder) is added to the clone's `.git/info/exclude`.
-- builds `sandcastle:<owner>__<repo>` (lowercased) and prints which base it used (`using override Dockerfile`, `using devcontainer <path>`, or e.g. `detected: php 8.4, ext intl gd, composer`). Docker's layer cache decides what rebuilds, so a run with nothing changed takes a second or so. Claude Code and the plugin rebuild once a day (a `CACHE_DATE` build arg set to today sits just above their install); the toolchain layers stay cached. A failed build is retried once; a second failure stops the run, shows Docker's output and prints the `--fresh` command to run.
+- clones the Target Repo into `.repos/<owner>/<repo>` on first use, or fetches `origin` on later runs. The token is passed to git through a one-shot credential helper, so it never lands in the clone's `.git/config` or remote URL. `.sandcastle/` (Sandcastle's scratch folder) is added to the clone's `.git/info/exclude`.
+- builds `sandcastle:<owner>__<repo>` (lowercased) and prints which base it used (`using override Dockerfile`, `using devcontainer <path>`, or e.g. `detected: php 8.4, ext intl gd, composer`). Docker's layer cache decides what rebuilds, so a run with nothing changed takes a second or so. Claude Code and the plugin rebuild once a day (a `CACHE_DATE` build arg set to today sits just above their install); the toolchain layers stay cached. Build output goes to `.repos/<owner>/<repo>/.sandcastle/logs/build-<image>.log`. A failed build is retried once; a second failure stops the run, shows the log's last 100 lines and its path, and prints the `--fresh` command to run (and, with a Package List, the list's path, since `--fresh` never touches it).
 - branches `agent/issue-<n>` from `origin/HEAD` in a Sandcastle worktree, so the clone's own working tree is never touched.
 
-To refresh the image, add `--fresh`. It's the only refresh: it builds with `--pull --no-cache` (and `devcontainer build --no-cache` for a devcontainer base) and leaves the Override, the `.repos/` clone and everything else alone. The run prints this command for you when the build fails twice or the sandbox won't start.
+To refresh the image, add `--fresh`. It's the only refresh: it builds with `--pull --no-cache` (and `devcontainer build --no-cache` for a devcontainer base, after a `docker pull` of its image when it has an `image` and no `features`) and leaves the Override, the `.repos/` clone and everything else alone. The run prints this command for you when the build fails twice or the sandbox doesn't start.
 
 ```
 npm run work -- <owner>/<repo> <issue-number> --fresh
