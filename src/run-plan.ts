@@ -21,7 +21,10 @@ export type RunPlan = {
     // Where the Base Image came from, printed at the start of the run.
     source: string;
     // Set when the Base Image is the Target Repo's devcontainer: build it first with `devcontainer build`.
-    devcontainer?: { config: string; image: string };
+    // pull: with --fresh, an image-only devcontainer's image. devcontainer build --no-cache pulls
+    // whenever it builds, but with no Dockerfile and no features it builds nothing, so a stale
+    // local copy would survive.
+    devcontainer?: { config: string; image: string; pull?: string };
   };
   image: {
     name: string;
@@ -91,7 +94,7 @@ export function planRun(
   const skipDevcontainer = exists(`${overrides}/skip-devcontainer`);
   const base: Base | Stop = override !== undefined
     ? { dockerfile: override, source: "using override Dockerfile" }
-    : (skipDevcontainer ? undefined : devcontainerBase(repo, tag, clonePath, read)) ?? detectionBase(repo, overridePath, detected);
+    : (skipDevcontainer ? undefined : devcontainerBase(target, read)) ?? detectionBase(repo, overridePath, detected);
   if (isStop(base)) return base;
   const packageList = `${overrides}/packages`;
   const packages = parsePackageList(read(packageList) ?? "", packageList);
@@ -115,18 +118,27 @@ export function planRun(
 }
 
 // The Target Repo's first non-compose devcontainer, if any (compose devcontainers aren't supported).
-function devcontainerBase(repo: string, tag: string, clonePath: string, read: Reader): Base | Stop | undefined {
+function devcontainerBase({ repo, tag, clonePath, fresh }: Target, read: Reader): Base | Stop | undefined {
   for (const config of [".devcontainer/devcontainer.json", ".devcontainer.json"]) {
     const text = read(`${clonePath}/${config}`);
     if (text === undefined) continue;
-    let json: { dockerComposeFile?: unknown };
+    let json: { dockerComposeFile?: unknown; image?: unknown; build?: unknown; features?: object };
     try {
       json = parseJsonc(text) as typeof json;
     } catch {
       return { stop: `${config} in ${repo} isn't valid JSON(C)` };
     }
     if (json?.dockerComposeFile !== undefined) return;
+    const imageOnly = typeof json.image === "string" && json.build === undefined && !Object.keys(json.features ?? {}).length;
+    let pull: string | undefined;
+    if (fresh && imageOnly) {
+      // It ends up as docker pull's argument, so nothing that reads as an option.
+      if (!/^[\w][\w.\/:@-]*$/.test(json.image as string)) {
+        return { stop: `${config} in ${repo} has image ${JSON.stringify(json.image)}, which isn't an image reference` };
+      }
+      pull = json.image as string;
+    }
     const image = `sandcastle-base:${tag}`;
-    return { dockerfile: `FROM ${image}`, source: `using devcontainer ${config}`, devcontainer: { config, image } };
+    return { dockerfile: `FROM ${image}`, source: `using devcontainer ${config}`, devcontainer: { config, image, ...(pull && { pull }) } };
   }
 }

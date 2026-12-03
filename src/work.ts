@@ -127,6 +127,8 @@ export async function work(args: readonly string[], env: Record<string, string |
     // devcontainer build sees origin/HEAD, not the clone's working tree. A checkout, not git
     // archive, so export-ignored files are there too; a throwaway index leaves the clone's alone.
     // ponytail: skips submodules and LFS content; check them out properly if a devcontainer needs them
+    const { pull } = plan.base.devcontainer;
+    if (pull) build(pull, "docker", ["pull", pull]);
     const scratch = mkdtempSync(join(tmpdir(), "sandcastle-devcontainer-"));
     const workspace = join(scratch, "workspace");
     try {

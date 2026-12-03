@@ -575,3 +575,21 @@ test("S2: stops on an ext-* name that isn't [a-z0-9_-], naming it and its file",
   });
   assert.match(plan(["acme/widget-api", "1"], env, phpRepo({ php: "^8.4", "ext-PDO_MySQL": "*" })).image.dockerfile, /^RUN install-php-extensions pdo_mysql$/m);
 });
+
+const devcontainer = (json: object) => repoFiles({ ".repos/acme/widget-api/.devcontainer/devcontainer.json": JSON.stringify(json) });
+
+test("P3: --fresh pulls an image-only devcontainer's image, which no build would refresh", () => {
+  const imageOnly = devcontainer({ image: "mcr.microsoft.com/devcontainers/php:8.4" });
+  assert.equal(plan(["acme/widget-api", "1", "--fresh"], env, imageOnly).base.devcontainer?.pull, "mcr.microsoft.com/devcontainers/php:8.4");
+  assert.equal(plan(["acme/widget-api", "1"], env, imageOnly).base.devcontainer?.pull, undefined);
+  const withFeatures = devcontainer({ image: "debian:trixie", features: { "ghcr.io/devcontainers/features/node:1": {} } });
+  assert.equal(plan(["acme/widget-api", "1", "--fresh"], env, withFeatures).base.devcontainer?.pull, undefined);
+  const built = devcontainer({ build: { dockerfile: "Dockerfile" } });
+  assert.equal(plan(["acme/widget-api", "1", "--fresh"], env, built).base.devcontainer?.pull, undefined);
+});
+
+test("P3: stops on a devcontainer image that isn't an image reference", () => {
+  assert.deepEqual(planRun(["acme/widget-api", "1", "--fresh"], env, devcontainer({ image: "--help" })), {
+    stop: `.devcontainer/devcontainer.json in acme/widget-api has image "--help", which isn't an image reference`,
+  });
+});

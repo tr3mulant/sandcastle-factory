@@ -237,3 +237,11 @@ test("P2: the sandbox marks itself started, in the folder the host checks", asyn
   await s.work();
   assert.match(hookCommands(s.runs[0]), /^touch \/home\/agent\/\.factory-run\/sandbox-started && gh issue view 7 /m);
 });
+
+test("P3: --fresh pulls an image-only devcontainer's image before building it", async () => {
+  const s = setup({ ".devcontainer/devcontainer.json": JSON.stringify({ image: "debian:trixie" }) });
+  await s.work("--fresh");
+  const calls = s.calls();
+  assert.equal(calls[0], "docker pull debian:trixie");
+  assert.match(calls[1], /^devcontainer build .*--no-cache/);
+});
