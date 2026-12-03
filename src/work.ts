@@ -112,17 +112,23 @@ export async function work(args: readonly string[], env: Record<string, string |
 
   console.log(plan.base.source);
   if (plan.base.devcontainer) {
-    // devcontainer build sees origin/HEAD, not the clone's working tree.
-    // ponytail: git archive skips submodules and LFS content; check them out properly if a devcontainer needs them
-    const workspace = mkdtempSync(join(tmpdir(), "sandcastle-devcontainer-"));
+    // devcontainer build sees origin/HEAD, not the clone's working tree. A checkout, not git
+    // archive, so export-ignored files are there too; a throwaway index leaves the clone's alone.
+    // ponytail: skips submodules and LFS content; check them out properly if a devcontainer needs them
+    const scratch = mkdtempSync(join(tmpdir(), "sandcastle-devcontainer-"));
+    const workspace = join(scratch, "workspace");
     try {
-      execFileSync("sh", ["-c", 'git -C "$1" archive origin/HEAD | tar -x -C "$2"', "sh", clone, workspace]);
+      mkdirSync(workspace);
+      execFileSync("git", ["-C", clone, `--work-tree=${workspace}`, "checkout", "origin/HEAD", "--", "."], {
+        stdio: "pipe",
+        env: { ...env, GIT_INDEX_FILE: join(scratch, "index") },
+      });
       build(plan.base.devcontainer.image, at("node_modules/.bin/devcontainer"), [
         "build", "--workspace-folder", workspace, "--config", join(workspace, plan.base.devcontainer.config),
         "--image-name", plan.base.devcontainer.image, ...(fresh ? ["--no-cache"] : []),
       ]);
     } finally {
-      rmSync(workspace, { recursive: true, force: true });
+      rmSync(scratch, { recursive: true, force: true });
     }
   }
   mkdirSync(at(plan.image.context), { recursive: true }); // a devcontainer base may have no Overrides folder yet

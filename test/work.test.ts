@@ -160,3 +160,17 @@ test("B2: a build that fails once and then passes carries on", async () => {
   assert.equal(s.calls().length, 2);
   assert.equal(s.runs.length, 1);
 });
+
+const devcontainerJson = JSON.stringify({ build: { dockerfile: "Dockerfile" } });
+
+test("S1: the devcontainer workspace includes export-ignored files", async () => {
+  const s = setup({
+    ".gitattributes": "/.devcontainer export-ignore\n",
+    ".devcontainer/devcontainer.json": devcontainerJson,
+    ".devcontainer/Dockerfile": "FROM debian:trixie\n",
+  });
+  await s.work();
+  assert.match(s.calls()[0], /^devcontainer build /);
+  assert.equal(s.faked("devcontainer.1.config"), "yes\n");
+  assert.equal(execFileSync("git", ["-C", s.clone, "status", "--porcelain"]).toString(), "", "the clone's index and tree are untouched");
+});
