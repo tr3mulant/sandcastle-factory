@@ -195,3 +195,9 @@ test("M3: without a Package List, a failed build doesn't mention one", async () 
   const s = setup({ "composer.json": composerJson }, { env: { FAKE_FAIL: "2" } });
   await assert.rejects(s.work(), (e: Error) => !e.message.includes("Package List"));
 });
+
+test("M4: a devcontainer base with no devcontainer CLI installed stops with npm ci", async () => {
+  const s = setup({ ".devcontainer/devcontainer.json": devcontainerJson }, { devcontainerCli: false });
+  await assert.rejects(s.work(), /node_modules\/\.bin\/devcontainer is missing: run `npm ci`/);
+  assert.ok(!existsSync(join(dirname(s.root), "fake/calls")), "nothing was built");
+});

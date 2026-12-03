@@ -121,6 +121,9 @@ export async function work(args: readonly string[], env: Record<string, string |
 
   console.log(plan.base.source);
   if (plan.base.devcontainer) {
+    // Self-update pulls code, not dependencies: say so rather than report a failed build.
+    const devcontainer = at("node_modules/.bin/devcontainer");
+    if (!existsSync(devcontainer)) throw new StopError("node_modules/.bin/devcontainer is missing: run `npm ci` in the factory checkout");
     // devcontainer build sees origin/HEAD, not the clone's working tree. A checkout, not git
     // archive, so export-ignored files are there too; a throwaway index leaves the clone's alone.
     // ponytail: skips submodules and LFS content; check them out properly if a devcontainer needs them
@@ -132,7 +135,7 @@ export async function work(args: readonly string[], env: Record<string, string |
         stdio: "pipe",
         env: { ...env, GIT_INDEX_FILE: join(scratch, "index") },
       });
-      build(plan.base.devcontainer.image, at("node_modules/.bin/devcontainer"), [
+      build(plan.base.devcontainer.image, devcontainer, [
         "build", "--workspace-folder", workspace, "--config", join(workspace, plan.base.devcontainer.config),
         "--image-name", plan.base.devcontainer.image, ...(fresh ? ["--no-cache"] : []),
       ]);
