@@ -1,0 +1,115 @@
+// work() against real git and fake docker, devcontainer and Sandcastle run: no daemon, network or tokens.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { RunOptions } from "@ai-hero/sandcastle";
+import { CREDENTIALS, type Deps, work } from "../src/work.ts";
+
+// Records each call's arguments, stdin, build context and --config check under $FAKE_DIR.
+// FAKE_LINES=N prints N lines; FAKE_FAIL=N makes docker's first N calls fail.
+const FAKE = `#!/bin/sh
+d=$FAKE_DIR; n=$(basename "$0")
+i=$(( $(cat "$d/$n.count" 2>/dev/null || echo 0) + 1 )); echo "$i" > "$d/$n.count"
+printf '%s\\n' "$n $*" >> "$d/calls"
+cat > "$d/$n.$i.stdin"
+for a; do last=$a; done
+if [ "$n" = docker ] && [ "$1" = build ] && [ -d "$last" ]; then (cd "$last" && find . -type f | sort) > "$d/$n.$i.context"; fi
+prev=; for a; do if [ "$prev" = --config ]; then if [ -f "$a" ]; then echo yes; else echo no; fi > "$d/$n.$i.config"; fi; prev=$a; done
+if [ -n "\${FAKE_LINES:-}" ]; then seq 1 "$FAKE_LINES" | sed 's/^/output line /'; fi
+if [ "$n" = docker ] && [ "$i" -le "\${FAKE_FAIL:-0}" ]; then echo "fake $n failed" >&2; exit 1; fi
+exit 0
+`;
+
+const composerJson = JSON.stringify({ require: { php: "^8.4" } });
+
+type Setup = { devcontainerCli?: boolean; env?: Record<string, string> };
+
+// A Target Repo acme/widget-api with these files, a bare remote for it, and a factory root.
+function setup(files: Record<string, string>, { devcontainerCli = true, env = {} }: Setup = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "work-"));
+  const root = join(dir, "factory");
+  const fake = join(dir, "fake");
+  const bin = join(dir, "bin");
+  const source = join(dir, "source");
+  for (const d of [root, fake, bin, source]) mkdirSync(d);
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(source, file)), { recursive: true });
+    writeFileSync(join(source, file), text);
+  }
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { stdio: "pipe" });
+  git("-C", source, "init", "-q", "-b", "main");
+  git("-C", source, "add", "-A");
+  git("-C", source, "commit", "-q", "-m", "fixture");
+  git("clone", "-q", "--bare", source, join(dir, "remotes/acme/widget-api.git"));
+  writeFileSync(join(bin, "docker"), FAKE, { mode: 0o755 });
+  if (devcontainerCli) {
+    mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
+    writeFileSync(join(root, "node_modules/.bin/devcontainer"), FAKE, { mode: 0o755 });
+  }
+  const runs: RunOptions[] = [];
+  const deps: Deps = {
+    run: (async (options: RunOptions) => {
+      runs.push(options);
+      return {};
+    }) as unknown as Deps["run"],
+    gitBaseUrl: `file://${dir}/remotes`,
+    root,
+  };
+  const fullEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_DIR: fake, CLAUDE_CODE_OAUTH_TOKEN: "c", GH_TOKEN: "g", ...env };
+  const clone = join(root, ".repos/acme/widget-api");
+  return {
+    root,
+    clone,
+    runs,
+    deps,
+    work: (...args: string[]) => work(["acme/widget-api", "7", ...args], fullEnv, deps),
+    calls: () => readFileSync(join(fake, "calls"), "utf8").trim().split("\n"),
+    faked: (file: string) => readFileSync(join(fake, file), "utf8"),
+  };
+}
+
+test("a run clones the Target Repo, builds its image and starts Sandcastle", async () => {
+  const s = setup({ "composer.json": composerJson });
+  await s.work();
+  assert.ok(existsSync(join(s.clone, ".git")));
+  assert.ok(readFileSync(join(s.clone, ".git/info/exclude"), "utf8").split("\n").includes(".sandcastle/"));
+  const dockerfile = s.faked("docker.1.stdin");
+  assert.match(dockerfile, /^FROM php:8\.4-cli-trixie$/m);
+  assert.match(dockerfile, /useradd .*agent/);
+  assert.match(s.calls()[0], /^docker build -t sandcastle:acme__widget-api .* -f - .*\.overrides\/acme__widget-api$/);
+  assert.equal(s.runs.length, 1);
+  const [options] = s.runs;
+  assert.equal(options.cwd, s.clone);
+  assert.deepEqual(options.promptArgs, {
+    ISSUE_NUMBER: "7",
+    PACKAGES_ADDED: "/home/agent/.factory-run/packages-added",
+    INSTALL_FAILED: "/home/agent/.factory-run/install-failed",
+  });
+  assert.match(String(options.promptFile), /\/prompts\/work-issue\.md$/);
+  assert.deepEqual(options.branchStrategy, { type: "branch", branch: "agent/issue-7", baseBranch: "origin/HEAD" });
+  assert.equal(options.sandbox.name, "docker");
+});
+
+test("a second run fetches instead of cloning, and merges the agent's packages into the Package List", async () => {
+  const s = setup({ "composer.json": composerJson });
+  await s.work();
+  s.deps.run = (async () => {
+    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/packages-added"), "libpng-dev\n");
+    return {};
+  }) as unknown as Deps["run"];
+  await s.work();
+  assert.equal(readFileSync(join(s.root, ".overrides/acme__widget-api/packages"), "utf8"), "libpng-dev\n");
+});
+
+test("git uses the factory's token even when a credential helper is scoped to github.com", () => {
+  const home = mkdtempSync(join(tmpdir(), "home-"));
+  writeFileSync(join(home, ".gitconfig"), '[credential "https://github.com"]\n\thelper = "!f() { echo username=me; echo password=wrong; }; f"\n');
+  const out = execFileSync("git", [...CREDENTIALS, "credential", "fill"], {
+    input: "protocol=https\nhost=github.com\n\n",
+    env: { ...process.env, HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_NOSYSTEM: "1", FACTORY_GH_TOKEN: "factory" },
+  }).toString();
+  assert.match(out, /^password=factory$/m);
+});
