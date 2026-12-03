@@ -1,10 +1,10 @@
 import { allows } from "../versions.ts";
-import { type Detected, type Reader, toolchainOnly } from "./stack.ts";
+import { type Detected, type Files, toolchainOnly } from "./stack.ts";
 
 // Official golang images (releases still maintained), oldest first.
 const GO_VERSIONS = ["1.26", "1.27"];
 
-export function detectGo(read: Reader, overridePath: string): Detected | undefined {
+export function detectGo({ read }: Files, overridePath: string): Detected | undefined {
   const goMod = read("go.mod");
   if (goMod === undefined) return;
   const install = "go mod download";

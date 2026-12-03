@@ -1,7 +1,7 @@
 // The Run Plan: a pure function from the command line, the environment and a read-only view of
 // the factory checkout's files to either a stop reason or what one run needs. No fs, network or
 // process access, so it can be tested alone.
-import type { Reader } from "./detect/stack.ts";
+import type { Files, Reader } from "./detect/stack.ts";
 import { detectionBase, STACK_PRIORITY } from "./detection.ts";
 import { buildDockerfile } from "./dockerfile.ts";
 import { parsePackageList } from "./package-list.ts";
@@ -66,17 +66,25 @@ function parseJsonc(text: string): unknown {
 
 type Base = RunPlan["base"] & { dockerfile: string };
 
-// read() sees the factory checkout; the Target Repo's files are under clonePath.
-export function planRun(args: readonly string[], env: Record<string, string | undefined>, read: Reader): RunPlan | Stop {
+// read() and exists() see the factory checkout; the Target Repo's files are under clonePath.
+export function planRun(
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+  read: Reader,
+  exists: Files["exists"] = (path) => read(path) !== undefined,
+): RunPlan | Stop {
   const target = parseTarget(args, env);
   if (isStop(target)) return target;
   const { repo, issue, tag, clonePath } = target;
   const overrides = `.overrides/${tag}`;
   const overridePath = `${overrides}/Dockerfile`;
   // Detection runs under every Base Image: its installs always apply, its stops only when it is the base.
-  const detected = STACK_PRIORITY.map((detect) => detect((file) => read(`${clonePath}/${file}`), overridePath)).filter((d) => d !== undefined);
+  const detected = STACK_PRIORITY.map((detect) => detect({
+    read: (file) => read(`${clonePath}/${file}`),
+    exists: (file) => exists(`${clonePath}/${file}`),
+  }, overridePath)).filter((d) => d !== undefined);
   const override = read(overridePath);
-  const skipDevcontainer = read(`${overrides}/skip-devcontainer`) !== undefined;
+  const skipDevcontainer = exists(`${overrides}/skip-devcontainer`);
   const base: Base | Stop = override !== undefined
     ? { dockerfile: override, source: "using override Dockerfile" }
     : (skipDevcontainer ? undefined : devcontainerBase(repo, tag, clonePath, read)) ?? detectionBase(repo, overridePath, detected);

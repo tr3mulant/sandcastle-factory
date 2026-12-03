@@ -1,5 +1,5 @@
 import { allows } from "../versions.ts";
-import { type Detected, type Reader, toolchainOnly } from "./stack.ts";
+import { type Detected, type Files, toolchainOnly } from "./stack.ts";
 
 // Official python images (versions still maintained), oldest first.
 const PYTHON_VERSIONS = ["3.11", "3.12", "3.13", "3.14", "3.15"];
@@ -11,10 +11,10 @@ const PYTHON_LOCKFILES = [
   { file: "requirements.txt", pm: "pip", install: "pip install -r requirements.txt" },
 ];
 
-export function detectPython(read: Reader, overridePath: string): Detected | undefined {
+export function detectPython({ read, exists }: Files, overridePath: string): Detected | undefined {
   const pyproject = read("pyproject.toml");
-  if (pyproject === undefined && read("requirements.txt") === undefined) return;
-  const lockfile = PYTHON_LOCKFILES.find((l) => read(l.file) !== undefined);
+  if (pyproject === undefined && !exists("requirements.txt")) return;
+  const lockfile = PYTHON_LOCKFILES.find((l) => exists(l.file));
   const install = lockfile?.install;
   // .python-version names one version; requires-python is a PEP 440 range. ponytail: a regex, not
   // a TOML parser; parse pyproject.toml properly if requires-python ever spans lines.

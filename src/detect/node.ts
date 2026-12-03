@@ -1,5 +1,5 @@
 import { allows } from "../versions.ts";
-import { type Detected, type Reader, toolchainOnly } from "./stack.ts";
+import { type Detected, type Files, type Reader, toolchainOnly } from "./stack.ts";
 
 // Official node images (majors still maintained), oldest first.
 const NODE_VERSIONS = ["22", "24", "26"];
@@ -27,10 +27,10 @@ function nodeInstall(read: Reader, lockfile: (typeof NODE_LOCKFILES)[number] | u
   return classic ? "yarn install --frozen-lockfile" : lockfile.install;
 }
 
-export function detectNode(read: Reader, overridePath: string): Detected | undefined {
+export function detectNode({ read, exists }: Files, overridePath: string): Detected | undefined {
   const packageJson = read("package.json");
   if (packageJson === undefined) return;
-  const lockfile = NODE_LOCKFILES.find((l) => read(l.file) !== undefined);
+  const lockfile = NODE_LOCKFILES.find((l) => exists(l.file));
   let pkg: { engines?: { node?: string }; packageManager?: string };
   try {
     pkg = JSON.parse(packageJson);
@@ -39,7 +39,7 @@ export function detectNode(read: Reader, overridePath: string): Detected | undef
   }
   const install = nodeInstall(read, lockfile, pkg.packageManager);
   // A version file names one version (or an alias); engines.node is a range.
-  const file = [".nvmrc", ".node-version"].find((f) => read(f) !== undefined);
+  const file = [".nvmrc", ".node-version"].find((f) => exists(f));
   const declared = file ? read(file)!.trim() : pkg.engines?.node;
   let node: string | undefined;
   if (declared === undefined || (file && /^(lts\/\*|node|latest|current|stable)$/.test(declared))) node = NODE_VERSIONS.at(-1);

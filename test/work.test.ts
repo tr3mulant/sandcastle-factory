@@ -113,3 +113,23 @@ test("git uses the factory's token even when a credential helper is scoped to gi
   }).toString();
   assert.match(out, /^password=factory$/m);
 });
+
+const hookCommands = (options: RunOptions) => (options.hooks?.sandbox?.onSandboxReady ?? []).map((h) => h.command).join("\n");
+
+test("B1: a lockfile over 1 MB is still read, so its install runs", async () => {
+  const s = setup({ "package.json": "{}", "package-lock.json": JSON.stringify({ pad: "x".repeat(2 * 1024 * 1024) }) });
+  await s.work();
+  assert.match(hookCommands(s.runs[0]), /'npm ci'/);
+});
+
+test("B1: a missing lockfile is still missing, so there's no install", async () => {
+  const s = setup({ "package.json": "{}" });
+  await s.work();
+  assert.doesNotMatch(hookCommands(s.runs[0]), /npm ci/);
+});
+
+test("B1: a file over the 64 MiB cap stops the run and names the file", async () => {
+  const s = setup({ "composer.json": composerJson, "composer.lock": "x".repeat(64 * 1024 * 1024 + 1) });
+  await assert.rejects(s.work(), /composer\.lock.*64 MiB/);
+  assert.equal(s.runs.length, 0);
+});

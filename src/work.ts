@@ -27,6 +27,9 @@ export const CREDENTIALS = [
   "-c", 'credential.helper=!f() { echo username=x-access-token; echo "password=$FACTORY_GH_TOKEN"; }; f',
 ];
 
+// The most of one Target Repo file Detection reads.
+const MAX_FILE = 64 * 1024 * 1024;
+
 const PROMPT = fileURLToPath(new URL("../prompts/work-issue.md", import.meta.url));
 
 function stopOn<T extends object>(result: T | Stop): T {
@@ -40,8 +43,9 @@ export async function work(args: readonly string[], env: Record<string, string |
   const read = (path: string) => {
     try {
       return readFileSync(at(path), "utf8");
-    } catch {
-      return undefined;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
     }
   };
   const { repo, ghToken, clonePath } = stopOn(parseTarget(args, env));
@@ -57,14 +61,30 @@ export async function work(args: readonly string[], env: Record<string, string |
   }
 
   // The Target Repo's files as of origin/HEAD, so a stale or dirty working tree never matters.
-  const plan = stopOn(planRun(args, env, (path) => {
-    if (!path.startsWith(`${clonePath}/`)) return read(path);
+  // Only a path that isn't in the tree is missing: any other failure stops the run.
+  const inRepo = (path: string) => path.startsWith(`${clonePath}/`) ? path.slice(clonePath.length + 1) : undefined;
+  const gitRead = (file: string, gitArgs: string[]) => {
     try {
-      return execFileSync("git", ["-C", clone, "show", `origin/HEAD:${path.slice(clonePath.length + 1)}`], { encoding: "utf8", stdio: "pipe" });
-    } catch {
-      return undefined;
+      return execFileSync("git", ["-C", clone, ...gitArgs], { encoding: "utf8", stdio: "pipe", maxBuffer: MAX_FILE });
+    } catch (error) {
+      const reason = (error as NodeJS.ErrnoException).code === "ENOBUFS" ? "it's over 64 MiB" : (error as Error).message;
+      throw new StopError(`can't read ${file} in ${repo}: ${reason}`);
     }
-  }));
+  };
+  const has = (file: string) => gitRead(file, ["ls-tree", "--name-only", "origin/HEAD", "--", file]) !== "";
+  const plan = stopOn(planRun(
+    args,
+    env,
+    (path) => {
+      const file = inRepo(path);
+      if (file === undefined) return read(path);
+      return has(file) ? gitRead(file, ["show", `origin/HEAD:${file}`]) : undefined;
+    },
+    (path) => {
+      const file = inRepo(path);
+      return file === undefined ? existsSync(at(path)) : has(file);
+    },
+  ));
   const { issue, fresh, freshCommand } = plan.target;
 
   // Docker's layer cache decides what rebuilds. One identical retry heals network glitches.
