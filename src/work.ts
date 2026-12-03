@@ -1,9 +1,9 @@
 import { claudeCode, type run } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
 import { installHook, mergePackageList, parseTarget, planRun } from "./run-plan.ts";
@@ -88,13 +88,23 @@ export async function work(args: readonly string[], env: Record<string, string |
   const { issue, fresh, freshCommand } = plan.target;
 
   // Docker's layer cache decides what rebuilds. One identical retry heals network glitches.
-  function build(command: string, buildArgs: string[], input?: string) {
+  // Output goes to a log beside Sandcastle's, never into memory; a second failure shows its end.
+  function build(image: string, command: string, buildArgs: string[], input?: string) {
+    const log = join(clone, ".sandcastle/logs", `build-${image.replace(/[:/]/g, "-")}.log`);
+    mkdirSync(dirname(log), { recursive: true });
     for (let attempt = 1; ; attempt++) {
-      const result = spawnSync(command, buildArgs, { input, encoding: "utf8", env });
+      const fd = openSync(log, "w");
+      const result = spawnSync(command, buildArgs, { input, stdio: ["pipe", fd, fd], env });
+      closeSync(fd);
       if (result.status === 0) return;
       if (attempt === 2) {
-        console.error(`${result.stdout}${result.stderr}${result.error ?? ""}`);
-        throw new StopError(`image build failed twice for ${plan.image.name}. To rebuild from scratch:\n  ${freshCommand}`);
+        const tail = readFileSync(log, "utf8").trimEnd().split("\n").slice(-100).join("\n");
+        throw new StopError([
+          ...(tail ? [tail] : []),
+          ...(result.error ? [String(result.error)] : []),
+          `image build failed twice for ${plan.image.name}. Full output: ${log}`,
+          `To rebuild from scratch:\n  ${freshCommand}`,
+        ].join("\n"));
       }
       console.error(`image build failed for ${plan.image.name}, retrying once`);
     }
@@ -107,7 +117,7 @@ export async function work(args: readonly string[], env: Record<string, string |
     const workspace = mkdtempSync(join(tmpdir(), "sandcastle-devcontainer-"));
     try {
       execFileSync("sh", ["-c", 'git -C "$1" archive origin/HEAD | tar -x -C "$2"', "sh", clone, workspace]);
-      build(at("node_modules/.bin/devcontainer"), [
+      build(plan.base.devcontainer.image, at("node_modules/.bin/devcontainer"), [
         "build", "--workspace-folder", workspace, "--config", join(workspace, plan.base.devcontainer.config),
         "--image-name", plan.base.devcontainer.image, ...(fresh ? ["--no-cache"] : []),
       ]);
@@ -116,7 +126,7 @@ export async function work(args: readonly string[], env: Record<string, string |
     }
   }
   mkdirSync(at(plan.image.context), { recursive: true }); // a devcontainer base may have no Overrides folder yet
-  build("docker", [
+  build(plan.image.name, "docker", [
     // sandcastle-base:* only exists locally, so it can't be pulled; devcontainer build --no-cache refreshed it.
     "build", "-t", plan.image.name, ...(fresh ? [...(plan.base.devcontainer ? [] : ["--pull"]), "--no-cache"] : []),
     "--build-arg", `AGENT_UID=${process.getuid!()}`, "--build-arg", `AGENT_GID=${process.getgid!()}`,

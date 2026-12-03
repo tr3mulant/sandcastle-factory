@@ -133,3 +133,30 @@ test("B1: a file over the 64 MiB cap stops the run and names the file", async ()
   await assert.rejects(s.work(), /composer\.lock.*64 MiB/);
   assert.equal(s.runs.length, 0);
 });
+
+// 200 lines plus the fake's own failure line: the last 100 start at line 102.
+const tail100 = [...Array.from({ length: 99 }, (_, i) => `output line ${i + 102}`), "fake docker failed"].join("\n");
+
+test("B2: a build printing over 1 MB still passes", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FAKE_LINES: "150000" } });
+  await s.work();
+  assert.equal(s.runs.length, 1);
+});
+
+test("B2: a build that fails twice shows its last 100 lines, its log and the --fresh command", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FAKE_LINES: "200", FAKE_FAIL: "2" } });
+  const error = await s.work().then(() => assert.fail("work() should stop"), (e: Error) => e.message);
+  assert.ok(error.startsWith(`${tail100}\n`), error.slice(0, 300));
+  const log = join(s.clone, ".sandcastle/logs/build-sandcastle-acme__widget-api.log");
+  assert.ok(error.includes(log), error);
+  assert.ok(error.includes("npm run work -- acme/widget-api 7 --fresh"), error);
+  assert.match(readFileSync(log, "utf8"), /^output line 1$/m);
+  assert.equal(s.runs.length, 0);
+});
+
+test("B2: a build that fails once and then passes carries on", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FAKE_FAIL: "1" } });
+  await s.work();
+  assert.equal(s.calls().length, 2);
+  assert.equal(s.runs.length, 1);
+});
