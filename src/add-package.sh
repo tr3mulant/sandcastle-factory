@@ -22,6 +22,10 @@ status=0
 for p in "$@"; do
   if dpkg-query -W -f='${Status}' -- "$p" 2>/dev/null | grep -qx 'install ok installed'; then
     echo "add-package: $p is already installed"
+  elif ! apt-cache pkgnames -- "$p" | grep -qxF -- "$p"; then
+    # apt reads an unknown name with "." or "+" as a regex and installs every match.
+    echo "add-package: no package named $p" >&2
+    status=1
   elif apt-get install -y -- "$p"; then
     printf '%s\n' "$p" | runuser -u agent -- tee -a "$record" >/dev/null
   else
