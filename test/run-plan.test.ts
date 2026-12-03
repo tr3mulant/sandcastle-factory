@@ -564,3 +564,14 @@ test("Yarn classic installs with --frozen-lockfile, Yarn 2+ with --immutable", (
     assert.deepEqual(plan(["acme/widget-api", "1"], env, nodeRepo({ "yarn.lock": lock }, pkg)).run.installCommands, [install], JSON.stringify([lock, pkg]));
   }
 });
+
+test("S2: stops on an ext-* name that isn't [a-z0-9_-], naming it and its file", () => {
+  assert.deepEqual(planRun(["acme/widget-api", "1"], env, phpRepo({ php: "^8.4", "ext-foo;id": "*" })), {
+    stop: `composer.json declares "ext-foo;id", which isn't a PHP extension name: fix it, or write a toolchain-only Dockerfile at .overrides/acme__widget-api/Dockerfile`,
+  });
+  const fromLock = planRun(["acme/widget-api", "1"], env, phpRepo({ php: "^8.4" }, { packages: [{ name: "a/b", require: { "ext-$(id)\nRUN x": "*" } }] }));
+  assert.deepEqual(fromLock, {
+    stop: `composer.lock declares "ext-$(id)\\nRUN x", which isn't a PHP extension name: fix it, or write a toolchain-only Dockerfile at .overrides/acme__widget-api/Dockerfile`,
+  });
+  assert.match(plan(["acme/widget-api", "1"], env, phpRepo({ php: "^8.4", "ext-PDO_MySQL": "*" })).image.dockerfile, /^RUN install-php-extensions pdo_mysql$/m);
+});
