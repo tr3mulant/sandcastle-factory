@@ -1,5 +1,5 @@
 // work() against real git and fake docker, devcontainer and Sandcastle run: no daemon, network or tokens.
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import type { RunOptions } from "@ai-hero/sandcastle";
 import { CREDENTIALS, type Deps, work } from "../src/work.ts";
 
 // Records each call's arguments, stdin, build context and --config check under $FAKE_DIR.
-// FAKE_LINES=N prints N lines; FAKE_FAIL=N makes docker's first N calls fail.
+// FAKE_LINES=N prints N lines; FAKE_FAIL=N makes the first N calls of FAKE_FAIL_TOOL (default docker) fail.
 const FAKE = `#!/bin/sh
 d=$FAKE_DIR; n=$(basename "$0")
 i=$(( $(cat "$d/$n.count" 2>/dev/null || echo 0) + 1 )); echo "$i" > "$d/$n.count"
@@ -19,7 +19,7 @@ for a; do last=$a; done
 if [ "$n" = docker ] && [ "$1" = build ] && [ -d "$last" ]; then (cd "$last" && find . -type f | sort) > "$d/$n.$i.context"; fi
 prev=; for a; do if [ "$prev" = --config ]; then if [ -f "$a" ]; then echo yes; else echo no; fi > "$d/$n.$i.config"; fi; prev=$a; done
 if [ -n "\${FAKE_LINES:-}" ]; then seq 1 "$FAKE_LINES" | sed 's/^/output line /'; fi
-if [ "$n" = docker ] && [ "$i" -le "\${FAKE_FAIL:-0}" ]; then echo "fake $n failed" >&2; exit 1; fi
+if [ "$n" = "\${FAKE_FAIL_TOOL:-docker}" ] && [ "$i" -le "\${FAKE_FAIL:-0}" ]; then echo "fake $n failed" >&2; exit 1; fi
 exit 0
 `;
 
@@ -200,4 +200,40 @@ test("M4: a devcontainer base with no devcontainer CLI installed stops with npm 
   const s = setup({ ".devcontainer/devcontainer.json": devcontainerJson }, { devcontainerCli: false });
   await assert.rejects(s.work(), /node_modules\/\.bin\/devcontainer is missing: run `npm ci`/);
   assert.ok(!existsSync(join(dirname(s.root), "fake/calls")), "nothing was built");
+});
+
+test("P2: a failed devcontainer build names the devcontainer's image", async () => {
+  const s = setup({ ".devcontainer/devcontainer.json": devcontainerJson }, { env: { FAKE_FAIL: "2", FAKE_FAIL_TOOL: "devcontainer" } });
+  await assert.rejects(s.work(), /image build failed twice for sandcastle-base:acme__widget-api\./);
+});
+
+// The run's console.error lines while work() runs, with run rejecting after an optional step.
+async function failedRun(step: (root: string) => void) {
+  const s = setup({ "composer.json": composerJson });
+  s.deps.run = (async () => {
+    step(s.root);
+    throw new Error("agent failed");
+  }) as unknown as Deps["run"];
+  const error = mock.method(console, "error", () => {});
+  try {
+    await assert.rejects(s.work(), /agent failed/);
+    return error.mock.calls.map((c) => String(c.arguments[0])).join("\n");
+  } finally {
+    error.mock.restore();
+  }
+}
+
+test("P2: the --fresh hint shows when the sandbox never started", async () => {
+  assert.match(await failedRun(() => {}), /The sandbox didn't start\. To rebuild the image from scratch:\n  npm run work -- acme\/widget-api 7 --fresh/);
+});
+
+test("P2: no --fresh hint when the sandbox started and the run failed later", async () => {
+  const logged = await failedRun((root) => writeFileSync(join(root, ".overrides/acme__widget-api/.run/sandbox-started"), ""));
+  assert.doesNotMatch(logged, /--fresh/);
+});
+
+test("P2: the sandbox marks itself started, in the folder the host checks", async () => {
+  const s = setup({ "composer.json": composerJson });
+  await s.work();
+  assert.match(hookCommands(s.runs[0]), /^touch \/home\/agent\/\.factory-run\/sandbox-started && gh issue view 7 /m);
 });

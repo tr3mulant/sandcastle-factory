@@ -39,6 +39,8 @@ export type RunPlan = {
     record: Shared;
     // Each failed dependency install's output, for the prompt.
     installFailed: Shared;
+    // Touched by the first sandbox hook: missing after a failed run means the sandbox never started.
+    started: Shared;
     // One dependency install per detected Stack, run when the sandbox starts.
     installCommands: string[];
     // jq program for the claim gate: passes only if the issue is ready-for-agent and unassigned.
@@ -105,6 +107,7 @@ export function planRun(
       dir,
       record: shared(RUN_RECORD),
       installFailed: shared(INSTALL_FAILED),
+      started: shared("sandbox-started"),
       installCommands: detected.flatMap((d) => d.install ?? []),
       claimGate: `if ([.labels[].name] | index("ready-for-agent")) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ready-for-agent, or is already assigned") end`,
     },

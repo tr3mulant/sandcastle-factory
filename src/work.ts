@@ -102,12 +102,12 @@ export async function work(args: readonly string[], env: Record<string, string |
         throw new StopError([
           ...(tail ? [tail] : []),
           ...(result.error ? [String(result.error)] : []),
-          `image build failed twice for ${plan.image.name}. Full output: ${log}`,
+          `image build failed twice for ${image}. Full output: ${log}`,
           ...(hint ? [hint] : []),
           `To rebuild from scratch:\n  ${freshCommand}`,
         ].join("\n"));
       }
-      console.error(`image build failed for ${plan.image.name}, retrying once`);
+      console.error(`image build failed for ${image}, retrying once`);
     }
   }
 
@@ -178,8 +178,10 @@ export async function work(args: readonly string[], env: Record<string, string |
         onSandboxReady: [
           {
             // Gate + claim, before the agent starts. Fails the run unless a human approved the
-            // issue (ready-for-agent) and nobody has claimed it (no assignee).
+            // issue (ready-for-agent) and nobody has claimed it (no assignee). The marker comes
+            // first, so it's there however the gate ends.
             command: [
+              `touch ${plan.run.started.sandbox}`,
               `gh issue view ${issue} --json labels,assignees --jq '${plan.run.claimGate}'`,
               `gh label create agent:working --color FBCA04 --description "An agent is working on this issue" --force`,
               `gh issue edit ${issue} --add-assignee @me --add-label agent:working --remove-label ready-for-agent`,
@@ -191,7 +193,8 @@ export async function work(args: readonly string[], env: Record<string, string |
       },
     },
   }).catch((error) => {
-    console.error(`If the sandbox didn't start, rebuild the image from scratch:\n  ${freshCommand}`);
+    // Sandcastle's errors don't say whether the container came up, so the sandbox's own marker does.
+    if (!existsSync(at(plan.run.started.host))) console.error(`The sandbox didn't start. To rebuild the image from scratch:\n  ${freshCommand}`);
     throw error;
   }).finally(() => {
     // Also after failed or blocked runs, so the next image keeps what this one was missing.
