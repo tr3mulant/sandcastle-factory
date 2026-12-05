@@ -258,6 +258,12 @@ test("P2: the sandbox marks itself started, in the folder the host checks", asyn
   assert.match(hookCommands(s.runs[0]), /^touch \/home\/agent\/\.factory-run\/sandbox-started && gh issue view 7 /m);
 });
 
+test("the claim hook marks the issue claimed right after claiming it, before setting up git", async () => {
+  const s = setup({ "composer.json": composerJson });
+  await s.work();
+  assert.match(hookCommands(s.runs[0]), /gh issue edit 7 [^\n]* && touch \/home\/agent\/\.factory-run\/issue-claimed && gh auth setup-git$/m);
+});
+
 test("P3: --fresh pulls an image-only devcontainer's image before building it", async () => {
   const s = setup({ ".devcontainer/devcontainer.json": JSON.stringify({ image: "debian:trixie" }) });
   await s.work("--fresh");
@@ -376,10 +382,10 @@ const LIMIT = "claude-code exited with code 1:\nYou've hit your 5-hour limit · 
 
 type Failed = { message?: string; tag?: string; commits?: number; issue?: object; prs?: object[]; fields?: object; breakClone?: boolean; env?: Record<string, string> };
 
-// A run whose agent makes `commits` commits on agent/issue-7 (unpushed) and then fails with `tag`.
+// A claimed run whose agent makes `commits` commits on agent/issue-7 (unpushed) and then fails with `tag`.
 // `prs`: the branch's PRs; `breakClone`: the clone is gone by the hand-back, so git can't count.
 // Returns the StopError message, the console.error lines, the gh calls and the comment posted.
-async function agentFailed({ message = LIMIT, tag = "AgentError", commits = 0, issue, prs, fields, breakClone, env }: Failed = {}) {
+async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, issue, prs, fields, breakClone, env }: Failed = {}) {
   const s = setup({ "composer.json": composerJson }, { env });
   if (issue) writeFileSync(join(s.fake, "issue"), JSON.stringify(issue));
   if (prs) {
@@ -394,6 +400,7 @@ async function agentFailed({ message = LIMIT, tag = "AgentError", commits = 0, i
       execFileSync("git", ["-C", s.clone, "branch", "-f", "agent/issue-7", tip]);
     }
     writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
+    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/issue-claimed"), "");
     if (breakClone) rmSync(join(s.clone, ".git"), { recursive: true });
     throw fiberFailure(tag, message, fields);
   }) as unknown as Deps["run"];
@@ -408,7 +415,7 @@ async function agentFailed({ message = LIMIT, tag = "AgentError", commits = 0, i
 }
 
 test("a usage limit hands the issue back, comments, and stops with a short message", async () => {
-  const r = await agentFailed({ commits: 1 });
+  const r = await runFailed({ commits: 1 });
   assert.equal(r.stop, "usage limit hit, resets 7am (UTC). #7 handed back; 1 unpushed commit on agent/issue-7. Rerun after reset: npm run work -- acme/widget-api 7");
   // Unassigned and ready-for-agent without agent:working is exactly what the Claim Gate lets through.
   assert.ok(r.ghCalls.includes("issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent"), r.ghCalls.join("\n"));
@@ -421,7 +428,7 @@ test("a usage limit hands the issue back, comments, and stops with a short messa
 });
 
 test("any other agent failure stops with its reason and the same hand-back, and no commits says so", async () => {
-  const r = await agentFailed({ message: "claude-code exited with code 1:\nAPI Error: 500" });
+  const r = await runFailed({ message: "claude-code exited with code 1:\nAPI Error: 500" });
   assert.equal(r.stop, "agent run failed. #7 handed back; no unpushed commits on agent/issue-7. Rerun: npm run work -- acme/widget-api 7");
   assert.match(r.comment!, /API Error: 500/);
   assert.match(r.comment!, /^#7 handed back; no unpushed commits on agent\/issue-7\.$/m);
@@ -429,7 +436,7 @@ test("any other agent failure stops with its reason and the same hand-back, and 
 });
 
 test("an issue the agent already moved to ready-for-human keeps its labels and assignee, and still gets the comment", async () => {
-  const r = await agentFailed({ tag: "AgentIdleTimeoutError", message: "idle", issue: { labels: [{ name: "ready-for-human" }] } });
+  const r = await runFailed({ tag: "AgentIdleTimeoutError", message: "idle", issue: { labels: [{ name: "ready-for-human" }] } });
   assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue edit")), []);
   assert.match(r.stop, /#7 left as is \(no agent:working label\)/);
   assert.match(r.comment!, /^## Agent run failed$/m);
@@ -438,9 +445,19 @@ test("an issue the agent already moved to ready-for-human keeps its labels and a
 });
 
 test("a failed hand-back still shows the agent's failure and says to reset the issue by hand", async () => {
-  const r = await agentFailed({ env: { FAKE_GH_FAIL_CMD: "issue edit" } });
+  const r = await runFailed({ env: { FAKE_GH_FAIL_CMD: "issue edit" } });
   assert.match(r.stop, /^usage limit hit, resets 7am \(UTC\)\. Handing #7 back failed: .*fake gh failed/s);
   assert.match(r.stop, /Reset it by hand: unassign it, remove agent:working, add ready-for-agent\. Rerun after reset: npm run work -- acme\/widget-api 7$/);
+});
+
+test("an agent failure without the claimed marker is rethrown and never touches the issue", async () => {
+  const s = setup({ "composer.json": composerJson });
+  s.deps.run = (async () => {
+    throw fiberFailure("AgentError", "agent failed");
+  }) as unknown as Deps["run"];
+  await logged(() => assert.rejects(s.work(), (e: Error) => !(e instanceof StopError) && /agent failed/.test(e.message)));
+  const calls = existsSync(join(s.fake, "gh-calls")) ? s.faked("gh-calls") : "";
+  assert.doesNotMatch(calls, /^issue /m);
 });
 
 test("a failure before the claim never touches the issue", async () => {
@@ -454,38 +471,63 @@ test("a failure before the claim never touches the issue", async () => {
 });
 
 test("a failed comment after a hand-back says the hand-back worked", async () => {
-  const r = await agentFailed({ env: { FAKE_GH_FAIL_CMD: "issue comment" } });
+  const r = await runFailed({ env: { FAKE_GH_FAIL_CMD: "issue comment" } });
   assert.match(r.stop, /^usage limit hit, resets 7am \(UTC\)\. #7 handed back, but commenting on it failed: .*fake gh failed/s);
   assert.doesNotMatch(r.stop, /Reset it by hand/);
   assert.match(r.stop, /You've hit your 5-hour limit/);
 });
 
 test("a failed comment on an issue that wasn't handed back doesn't claim it was", async () => {
-  const r = await agentFailed({ issue: { labels: [{ name: "ready-for-human" }] }, env: { FAKE_GH_FAIL_CMD: "issue comment" } });
+  const r = await runFailed({ issue: { labels: [{ name: "ready-for-human" }] }, env: { FAKE_GH_FAIL_CMD: "issue comment" } });
   assert.match(r.stop, /#7 left as is \(no agent:working label\), but commenting on it failed/);
 });
 
 test("an issue whose PR is open stays claimed, and the comment names the PR", async () => {
   // The agent pushed and opened the PR, then exited non-zero.
-  const r = await agentFailed({ prs: [{ number: 12, state: "OPEN" }] });
+  const r = await runFailed({ prs: [{ number: 12, state: "OPEN" }] });
   assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue edit")), []);
   assert.match(r.stop, /#7 left claimed \(PR #12 is open\).* Review PR #12\.$/);
   assert.match(r.comment!, /^Review PR #12\.$/m);
 });
 
 test("a closed PR from an earlier run doesn't stop the hand-back", async () => {
-  const r = await agentFailed({ prs: [{ number: 12, state: "CLOSED" }] });
+  const r = await runFailed({ prs: [{ number: 12, state: "CLOSED" }] });
   assert.match(r.stop, /#7 handed back/);
 });
 
 test("a failed commit count doesn't stop the hand-back", async () => {
-  const r = await agentFailed({ breakClone: true });
+  const r = await runFailed({ breakClone: true });
   assert.ok(r.ghCalls.some((c) => c.startsWith("issue edit")), r.ghCalls.join("\n"));
   assert.match(r.stop, /#7 handed back; unknown number of unpushed commits on agent\/issue-7\./);
 });
 
 test("uncommitted changes Sandcastle kept are reported", async () => {
-  const r = await agentFailed({ fields: { preservedWorktreePath: "/host/worktree" } });
+  const r = await runFailed({ fields: { preservedWorktreePath: "/host/worktree" } });
   assert.match(r.comment!, /uncommitted changes kept in Sandcastle's worktree/);
   assert.doesNotMatch(r.comment!, /\/host\/worktree/);
+});
+
+test("a hook timeout after the claim hands the issue back and doesn't call it an agent failure", async () => {
+  const r = await runFailed({ tag: "HookTimeoutError", message: "Hook timed out after 600000ms" });
+  assert.equal(r.stop, "run failed after claiming. #7 handed back; no unpushed commits on agent/issue-7. Rerun: npm run work -- acme/widget-api 7");
+  assert.ok(r.ghCalls.includes("issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent"), r.ghCalls.join("\n"));
+  assert.match(r.comment!, /^## Run failed after claiming$/m);
+  assert.match(r.comment!, /Hook timed out after 600000ms/);
+  assert.doesNotMatch(r.stop + r.comment!, /[Aa]gent run failed/);
+  // One line from main, like the agent path: nothing else on stderr, no stack.
+  assert.equal(r.error, "");
+});
+
+test("a failed gh auth setup-git after the claim hands the issue back", async () => {
+  const r = await runFailed({ tag: "ExecError", message: "Command failed: gh auth setup-git" });
+  assert.match(r.stop, /^run failed after claiming\. #7 handed back;/);
+  assert.match(r.comment!, /gh auth setup-git/);
+});
+
+test("a non-agent failure after the agent opened its PR leaves the issue claimed and names the PR", async () => {
+  // A teardown sync error, say, after the PR went up.
+  const r = await runFailed({ tag: "SyncError", message: "sync failed", prs: [{ number: 12, state: "OPEN" }] });
+  assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue edit")), []);
+  assert.match(r.stop, /^run failed after claiming\. #7 left claimed \(PR #12 is open\).* Review PR #12\.$/);
+  assert.match(r.comment!, /^Review PR #12\.$/m);
 });
