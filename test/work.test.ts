@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RunOptions } from "@ai-hero/sandcastle";
-import type { ResultEvent } from "../src/events.ts";
+import { exitCode, type ResultEvent } from "../src/events.ts";
 import { CREDENTIALS, type Deps, StopError, work } from "../src/work.ts";
 import { fiberFailure } from "./fiber-failure.ts";
 
@@ -425,18 +425,18 @@ async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, iss
     if (breakClone) rmSync(join(s.clone, ".git"), { recursive: true });
     throw fiberFailure(tag, message, fields);
   }) as unknown as Deps["run"];
-  let stop = "";
+  let stopError: StopError | undefined;
   let result: ResultEvent | undefined;
   const out = await logged(() => s.work().then((r) => {
     assert.ok(events, "work() should stop");
     result = r;
   }, (e: Error) => {
     assert.ok(e instanceof StopError, e.stack);
-    stop = e.message;
+    stopError = e;
   }));
   const ghCalls = s.faked("gh-calls").trim().split("\n").slice(claimCalls);
   const comment = existsSync(join(s.fake, "comment")) ? s.faked("comment") : undefined;
-  return { stop, result, error: out.error.join("\n"), ghCalls, comment };
+  return { stop: stopError?.message ?? "", exitCode: stopError?.exitCode, resetsAt: stopError?.resetsAt, result, error: out.error.join("\n"), ghCalls, comment };
 }
 
 test("a usage limit hands the issue back, comments, and stops with a short message", async () => {
@@ -473,6 +473,30 @@ test("a failed hand-back still shows the agent's failure and says to reset the i
   const r = await runFailed({ ghFail: "issue edit" });
   assert.match(r.stop, /^usage limit hit, resets 7am \(UTC\)\. Handing #7 back failed: .*fake gh failed/s);
   assert.match(r.stop, /Reset it by hand: unassign it, remove agent:working, add ready-for-agent\. Rerun after reset: npm run work -- acme\/widget-api 7$/);
+});
+
+test("a usage limit stops with exit code 75 and the reset's timestamp", async () => {
+  const r = await runFailed();
+  assert.equal(r.exitCode, 75);
+  assert.match(r.resetsAt!, /^\d{4}-\d{2}-\d{2}T07:00:00Z$/);
+});
+
+test("any other agent failure stops with exit code 1 and no reset", async () => {
+  const r = await runFailed({ message: "claude-code exited with code 1:\nAPI Error: 500" });
+  assert.equal(r.exitCode, 1);
+  assert.equal(r.resetsAt, undefined);
+});
+
+test("a usage limit exits 75 however the hand-back went", async () => {
+  for (const options of [{ ghFail: "issue edit" }, { ghFail: "issue comment" }, { prs: [{ number: 12, state: "OPEN" }] }]) {
+    assert.equal((await runFailed(options)).exitCode, 75, JSON.stringify(options));
+  }
+});
+
+test("a usage limit whose reset doesn't convert still exits 75, without a timestamp", async () => {
+  const r = await runFailed({ message: "claude-code exited with code 1:\nYou've hit your limit · resets Dec 6, 7am (UTC)" });
+  assert.equal(r.exitCode, 75);
+  assert.equal(r.resetsAt, undefined);
 });
 
 // A run the Claim Gate stops: its StopError message, console lines, gh calls and whether anything was built or run.
@@ -712,21 +736,25 @@ test("the Claim Gate and the claim run on the host before the image build, then 
 });
 
 // --events: tidepool's daemon is the only one that releases the issue, so the factory never hands back.
-test("--events: a usage limit leaves the issue alone, and the failed result carries resets and the kept work", async () => {
+test("--events: a usage limit leaves the issue alone, exits 75, and the failed result carries resets and the kept work", async () => {
   const r = await runFailed({ commits: 1, events: true });
   assert.deepEqual(r.ghCalls.filter((c) => !c.startsWith("pr list") && !c.startsWith("issue view")), []);
   assert.equal(r.comment, undefined);
+  assert.match(r.result?.outcome === "failed" ? r.result.resetsAt ?? "" : "", /^\d{4}-\d{2}-\d{2}T07:00:00Z$/);
   assert.deepEqual(r.result, {
     type: "result", outcome: "failed",
     reason: "claude-code exited with code 1:\nYou've hit your 5-hour limit · resets 7am (UTC)",
     resets: "7am (UTC)",
+    resetsAt: r.result?.outcome === "failed" ? r.result.resetsAt : undefined,
     kept: "1 unpushed commit on agent/issue-7",
   });
+  assert.equal(exitCode(r.result!), 75);
 });
 
 test("--events: a failure with nothing kept and no usage limit has neither resets nor kept", async () => {
   const r = await runFailed({ tag: "HookTimeoutError", message: "Hook timed out after 600000ms", events: true });
   assert.deepEqual(r.result, { type: "result", outcome: "failed", reason: "Hook timed out after 600000ms" });
+  assert.equal(exitCode(r.result!), 1);
   assert.equal(r.comment, undefined);
 });
 

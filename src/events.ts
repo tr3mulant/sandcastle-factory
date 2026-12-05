@@ -38,6 +38,9 @@ export type RunEvent =
       /** --events only: when Claude's usage limit resets, as Claude says it. */
       resets?: string;
 
+      /** --events only: `resets` as ISO 8601 UTC, when it converts. */
+      resetsAt?: string;
+
       /** --events only: the unpushed commits and uncommitted changes the run left, as one line. */
       kept?: string;
     };
@@ -64,6 +67,12 @@ export function resultEvent(
   if (blocked) return { type: "result", outcome: "blocked", branch, commits, ...log };
   const what = result.completionSignal ? "finished without opening a PR or marking the issue ready-for-human" : "stopped without finishing";
   return { type: "result", outcome: "failed", reason: `the agent ${what} (${commits} commit${commits === 1 ? "" : "s"} on ${branch})`, ...log };
+}
+
+/** The process exit code for a run's result: 75 (EX_TEMPFAIL) for a usage limit, so a scheduler can back off. */
+export function exitCode(result: ResultEvent): number {
+  if (result.outcome !== "failed") return 0;
+  return result.resets ? 75 : 1;
 }
 
 /** The --events line for an event: its type, when it happened, then its payload. */

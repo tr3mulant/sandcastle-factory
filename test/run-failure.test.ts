@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runFailure } from "../src/run-failure.ts";
+import { resetsAt, runFailure } from "../src/run-failure.ts";
 import { fiberFailure as tagged } from "./fiber-failure.ts";
 
 test("the real usage-limit message is a usage limit that resets at 7am (UTC)", () => {
@@ -79,4 +79,23 @@ test("the agent error is found inside a compound Cause", () => {
 
 test("a preserved worktree marks the failure dirty", () => {
   assert.equal(runFailure(tagged("AgentError", "x", { preservedWorktreePath: "/w" })).dirty, true);
+});
+
+test("a UTC reset converts to its next occurrence strictly after now", () => {
+  assert.equal(resetsAt("7am (UTC)", new Date("2026-12-05T06:59:59Z")), "2026-12-05T07:00:00Z");
+  assert.equal(resetsAt("7am (UTC)", new Date("2026-12-05T07:00:01Z")), "2026-12-06T07:00:00Z");
+  assert.equal(resetsAt("7am (UTC)", new Date("2026-12-05T07:00:00Z")), "2026-12-06T07:00:00Z");
+  assert.equal(resetsAt("7:30pm (UTC)", new Date("2026-12-05T12:00:00Z")), "2026-12-05T19:30:00Z");
+  assert.equal(resetsAt("7:30am (UTC)", new Date("2026-12-05T07:15:00Z")), "2026-12-05T07:30:00Z");
+  assert.equal(resetsAt("12am (UTC)", new Date("2026-12-31T23:00:00Z")), "2027-01-01T00:00:00Z");
+  assert.equal(resetsAt("12PM (UTC)", new Date("2026-12-05T00:00:00Z")), "2026-12-05T12:00:00Z");
+});
+
+test("a reset in another zone, with a date, or garbage doesn't convert", () => {
+  const now = new Date("2026-12-05T00:00:00Z");
+  assert.equal(resetsAt("7am (America/New_York)", now), undefined);
+  assert.equal(resetsAt("Dec 6, 7am (UTC)", now), undefined);
+  assert.equal(resetsAt("soon", now), undefined);
+  assert.equal(resetsAt("13pm (UTC)", now), undefined);
+  assert.equal(resetsAt("7:60am (UTC)", now), undefined);
 });

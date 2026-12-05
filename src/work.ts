@@ -7,13 +7,25 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
 import { emit, resultEvent, type ResultEvent } from "./events.ts";
-import { runFailure, type RunFailure } from "./run-failure.ts";
+import { resetsAt, runFailure, type RunFailure } from "./run-failure.ts";
 import { installHook, mergePackageList, planRun } from "./run-plan.ts";
 import { isStop, type Stop } from "./stop.ts";
 import { parseTarget } from "./target.ts";
 
-/** A reason the run can't go ahead: main prints only its message. */
-export class StopError extends Error {}
+/** A reason the run can't go ahead: main prints only its message, then exits as it says. */
+export class StopError extends Error {
+  /** 75 (EX_TEMPFAIL) for a usage limit, so a scheduler can back off; 1 otherwise. */
+  exitCode: number;
+
+  /** A usage limit's reset as ISO 8601 UTC, when its text converts: main prints it as `resets-at=`. */
+  resetsAt?: string;
+
+  constructor(message: string, exit: { exitCode?: number; resetsAt?: string } = {}) {
+    super(message);
+    this.exitCode = exit.exitCode ?? 1;
+    this.resetsAt = exit.resetsAt;
+  }
+}
 
 export type Deps = {
   run: typeof run;
@@ -116,7 +128,8 @@ function keptWork(clone: string, branch: string, dirty: boolean) {
 /** What tidepool's daemon needs from a failed run for its release comment: the usage limit reset, and any kept work. */
 function forDaemon(failure: RunFailure, clone: string, branch: string) {
   const { kept, any } = keptWork(clone, branch, failure.dirty);
-  return { ...(failure.kind === "usage-limit" ? { resets: failure.resets } : {}), ...(any ? { kept } : {}) };
+  const at = failure.kind === "usage-limit" ? resetsAt(failure.resets, new Date()) : undefined;
+  return { ...(failure.kind === "usage-limit" ? { resets: failure.resets } : {}), ...(at ? { resetsAt: at } : {}), ...(any ? { kept } : {}) };
 }
 
 /**
@@ -280,7 +293,8 @@ export async function work(args: readonly string[], env: Record<string, string |
     // in --events mode the daemon does, from this result.
     const failure = runFailure(error);
     if (deps.events) return { type: "result", outcome: "failed", reason: failure.reason, ...forDaemon(failure, clone, branch) };
-    throw new StopError(handBack(failure, { clone, repo, issue, branch, env: ghEnv }));
+    const exit = failure.kind === "usage-limit" ? { exitCode: 75, resetsAt: resetsAt(failure.resets, new Date()) } : {};
+    throw new StopError(handBack(failure, { clone, repo, issue, branch, env: ghEnv }), exit);
   }
 
   async function claimed(): Promise<ResultEvent> {
