@@ -86,6 +86,7 @@ test("a UTC reset converts to its next occurrence strictly after now", () => {
   assert.equal(resetsAt("7am (UTC)", new Date("2026-12-05T07:00:01Z")), "2026-12-06T07:00:00Z");
   assert.equal(resetsAt("7am (UTC)", new Date("2026-12-05T07:00:00Z")), "2026-12-06T07:00:00Z");
   assert.equal(resetsAt("7:30pm (UTC)", new Date("2026-12-05T12:00:00Z")), "2026-12-05T19:30:00Z");
+  assert.equal(resetsAt("7:30am (UTC)", new Date("2026-12-05T07:15:00Z")), "2026-12-05T07:30:00Z");
   assert.equal(resetsAt("12am (UTC)", new Date("2026-12-31T23:00:00Z")), "2027-01-01T00:00:00Z");
   assert.equal(resetsAt("12PM (UTC)", new Date("2026-12-05T00:00:00Z")), "2026-12-05T12:00:00Z");
 });

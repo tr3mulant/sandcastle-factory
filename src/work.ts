@@ -20,10 +20,10 @@ export class StopError extends Error {
   /** A usage limit's reset as ISO 8601 UTC, when its text converts: main prints it as `resets-at=`. */
   resetsAt?: string;
 
-  constructor(message: string, { exitCode = 1, resetsAt }: { exitCode?: number; resetsAt?: string } = {}) {
+  constructor(message: string, exit: { exitCode?: number; resetsAt?: string } = {}) {
     super(message);
-    this.exitCode = exitCode;
-    this.resetsAt = resetsAt;
+    this.exitCode = exit.exitCode ?? 1;
+    this.resetsAt = exit.resetsAt;
   }
 }
 

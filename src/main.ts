@@ -15,6 +15,5 @@ const result = await work(process.argv.slice(2), process.env, { run }).catch((er
   return { type: "result", ok: false, reason: runFailure(error).reason };
 });
 emit(result);
-// For a scheduler: its own line on stderr, after the message.
 if (stop?.resetsAt) console.error(`resets-at=${stop.resetsAt}`);
 if (!result.ok) process.exitCode = stop?.exitCode ?? 1;
