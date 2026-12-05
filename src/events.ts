@@ -28,7 +28,7 @@ export type RunEvent =
   | { type: "text"; text: string }
   | { type: "toolCall"; name: string; args: string }
   | { type: "result"; ok: true; branch: string; commits: number; pr?: string; log?: string }
-  | { type: "result"; ok: false; reason: string };
+  | { type: "result"; ok: false; reason: string; log?: string };
 
 /** The last event of every run. */
 export type ResultEvent = Extract<RunEvent, { type: "result" }>;
@@ -44,7 +44,7 @@ const MAX_ARGS = 120;
 export function resultEvent(result: Pick<RunResult, "branch" | "commits" | "completionSignal" | "logFilePath">, pr?: string): ResultEvent {
   const commits = result.commits.length;
   if (!result.completionSignal && !pr) {
-    return { type: "result", ok: false, reason: `the agent stopped without finishing (${commits} commit${commits === 1 ? "" : "s"} on ${result.branch})${result.logFilePath ? `. Log: ${result.logFilePath}` : ""}` };
+    return { type: "result", ok: false, reason: `the agent stopped without finishing (${commits} commit${commits === 1 ? "" : "s"} on ${result.branch})`, ...(result.logFilePath ? { log: result.logFilePath } : {}) };
   }
   return { type: "result", ok: true, branch: result.branch, commits, ...(pr ? { pr } : {}), ...(result.logFilePath ? { log: result.logFilePath } : {}) };
 }
@@ -79,7 +79,7 @@ export function render(event: RunEvent): string {
     case "result":
       return event.ok
         ? `done: ${event.pr ? `PR ${event.pr}` : "no PR"} (${event.commits} commit${event.commits === 1 ? "" : "s"} on ${event.branch})`
-        : `failed: ${event.reason}`;
+        : `failed: ${event.reason}${event.log ? `. Log: ${event.log}` : ""}`;
   }
 }
 

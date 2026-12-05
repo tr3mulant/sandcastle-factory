@@ -95,8 +95,8 @@ function pruneBranches(clone: string, repo: string, env: Record<string, string |
 }
 
 /**
- * After the run failed past the claim: hands the issue back to the Claim Gate and comments why on
- * it. Leaves the issue alone if its PR is open or it lost agent:working (the agent marked itself
+ * After the run failed or stopped unfinished past the claim: hands the issue back to the Claim
+ * Gate and comments why on it. Leaves the issue alone if its PR is open or it lost agent:working (the agent marked itself
  * blocked, or a human took over). Returns one line for the dev; if a step fails, the line still
  * names the failure and says what to finish by hand.
  */
@@ -375,5 +375,9 @@ export async function work(args: readonly string[], env: Record<string, string |
   } catch (error) {
     emit({ type: "message", level: "warning", text: `can't look up the PR for ${branch}: ${(error as Error).message.trim()}` });
   }
-  return resultEvent(result, pr);
+  const event = resultEvent(result, pr);
+  if (event.ok) return event;
+  // Returned, so the claim hook succeeded: the agent stopped on its own before finishing.
+  const failure: RunFailure = { kind: "other", agent: true, reason: event.reason, dirty: Boolean(result.preservedWorktreePath) };
+  return { ...event, reason: handBack(failure, { clone, repo, issue, branch, env: { ...env, GH_TOKEN: ghToken } }) };
 }
