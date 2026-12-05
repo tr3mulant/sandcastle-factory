@@ -258,6 +258,12 @@ test("P2: the sandbox marks itself started, in the folder the host checks", asyn
   assert.match(hookCommands(s.runs[0]), /^touch \/home\/agent\/\.factory-run\/sandbox-started && gh issue view 7 /m);
 });
 
+test("the claim hook marks the issue claimed right after claiming it, before setting up git", async () => {
+  const s = setup({ "composer.json": composerJson });
+  await s.work();
+  assert.match(hookCommands(s.runs[0]), /gh issue edit 7 [^\n]* && touch \/home\/agent\/\.factory-run\/issue-claimed && gh auth setup-git$/m);
+});
+
 test("P3: --fresh pulls an image-only devcontainer's image before building it", async () => {
   const s = setup({ ".devcontainer/devcontainer.json": JSON.stringify({ image: "debian:trixie" }) });
   await s.work("--fresh");
@@ -394,6 +400,7 @@ async function agentFailed({ message = LIMIT, tag = "AgentError", commits = 0, i
       execFileSync("git", ["-C", s.clone, "branch", "-f", "agent/issue-7", tip]);
     }
     writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
+    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/issue-claimed"), "");
     if (breakClone) rmSync(join(s.clone, ".git"), { recursive: true });
     throw fiberFailure(tag, message, fields);
   }) as unknown as Deps["run"];
@@ -488,4 +495,29 @@ test("uncommitted changes Sandcastle kept are reported", async () => {
   const r = await agentFailed({ fields: { preservedWorktreePath: "/host/worktree" } });
   assert.match(r.comment!, /uncommitted changes kept in Sandcastle's worktree/);
   assert.doesNotMatch(r.comment!, /\/host\/worktree/);
+});
+
+test("a hook timeout after the claim hands the issue back and doesn't call it an agent failure", async () => {
+  const r = await agentFailed({ tag: "HookTimeoutError", message: "Hook timed out after 600000ms" });
+  assert.equal(r.stop, "run failed after claiming. #7 handed back; no unpushed commits on agent/issue-7. Rerun: npm run work -- acme/widget-api 7");
+  assert.ok(r.ghCalls.includes("issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent"), r.ghCalls.join("\n"));
+  assert.match(r.comment!, /^## Run failed after claiming$/m);
+  assert.match(r.comment!, /Hook timed out after 600000ms/);
+  assert.doesNotMatch(r.stop + r.comment!, /[Aa]gent run failed/);
+  // One line from main, like the agent path: nothing else on stderr, no stack.
+  assert.equal(r.error, "");
+});
+
+test("a failed gh auth setup-git after the claim hands the issue back", async () => {
+  const r = await agentFailed({ tag: "ExecError", message: "Command failed: gh auth setup-git" });
+  assert.match(r.stop, /^run failed after claiming\. #7 handed back;/);
+  assert.match(r.comment!, /gh auth setup-git/);
+});
+
+test("a non-agent failure after the agent opened its PR leaves the issue claimed and names the PR", async () => {
+  // A teardown sync error, say, after the PR went up.
+  const r = await agentFailed({ tag: "SyncError", message: "sync failed", prs: [{ number: 12, state: "OPEN" }] });
+  assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue edit")), []);
+  assert.match(r.stop, /^run failed after claiming\. #7 left claimed \(PR #12 is open\).* Review PR #12\.$/);
+  assert.match(r.comment!, /^Review PR #12\.$/m);
 });

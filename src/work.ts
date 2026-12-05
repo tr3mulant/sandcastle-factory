@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
-import { agentFailure, type AgentFailure } from "./agent-failure.ts";
+import { runFailure, type RunFailure } from "./run-failure.ts";
 import { installHook, mergePackageList, planRun } from "./run-plan.ts";
 import { isStop, type Stop } from "./stop.ts";
 import { parseTarget } from "./target.ts";
@@ -94,14 +94,15 @@ function pruneBranches(clone: string, repo: string, env: Record<string, string |
 }
 
 /**
- * After the agent failed past the claim: hands the issue back to the Claim Gate and comments why on
+ * After the run failed past the claim: hands the issue back to the Claim Gate and comments why on
  * it. Leaves the issue alone if its PR is open or it lost agent:working (the agent marked itself
  * blocked, or a human took over). Returns one line for the dev; if a step fails, the line still
- * names the agent's failure and says what to finish by hand.
+ * names the failure and says what to finish by hand.
  */
-function handBack(failure: AgentFailure, { clone, repo, issue, branch, env }: { clone: string; repo: string; issue: string; branch: string; env: Record<string, string | undefined> }) {
+function handBack(failure: RunFailure, { clone, repo, issue, branch, env }: { clone: string; repo: string; issue: string; branch: string; env: Record<string, string | undefined> }) {
   const resets = failure.kind === "usage-limit" ? failure.resets : undefined;
-  const lead = resets ? `usage limit hit, resets ${resets}.` : "agent run failed.";
+  const heading = failure.agent ? "Agent run failed" : "Run failed after claiming";
+  const lead = resets ? `usage limit hit, resets ${resets}.` : `${heading.toLowerCase()}.`;
   const rerun = `Rerun${resets ? " after reset" : ""}: npm run work -- ${repo} ${issue}`;
   const gh = (args: string[], input?: string) => execFileSync("gh", args, { encoding: "utf8", stdio: "pipe", env, input });
 
@@ -137,7 +138,7 @@ function handBack(failure: AgentFailure, { clone, repo, issue, branch, env }: { 
 
   try {
     gh(["issue", "comment", issue, "--repo", repo, "--body-file", "-"], [
-      "## Agent run failed",
+      `## ${heading}`,
       ...(failure.reason ? ["```text\n" + failure.reason + "\n```"] : []),
       ...(resets ? [`Usage limit resets ${resets}.`] : []),
       `#${issue} ${status}; ${kept}.${count ? " The next run continues from them." : ""}`,
@@ -300,6 +301,7 @@ export async function work(args: readonly string[], env: Record<string, string |
               `gh issue view ${issue} --json labels,assignees --jq '${plan.run.claimGate}'`,
               `gh label create agent:working --color FBCA04 --description "An agent is working on this issue" --force`,
               `gh issue edit ${issue} --add-assignee @me --add-label agent:working --remove-label ready-for-agent`,
+              `touch ${plan.run.claimed.sandbox}`,
               `gh auth setup-git`, // lets git push over HTTPS with GH_TOKEN
             ].join(" && "),
           },
@@ -308,8 +310,14 @@ export async function work(args: readonly string[], env: Record<string, string |
       },
     },
   }).catch((error) => {
-    const failure = agentFailure(error);
-    if (failure) throw new StopError(handBack(failure, { clone, repo, issue, branch, env: { ...env, GH_TOKEN: ghToken } }));
+    // Only the marker tells this run's claim from another run's that this run's gate refused: the
+    // error can't, since the install hook runs in parallel with the gate.
+    // ponytail: the install hook runs Target Repo code that could touch the marker, so a refused run
+    // would try to hand back another run's claim; the open-PR and agent:working guards still apply.
+    // Harden it (a marker only the gate's user can write) if Target Repos stop being the dev's own.
+    if (existsSync(at(plan.run.claimed.host))) {
+      throw new StopError(handBack(runFailure(error), { clone, repo, issue, branch, env: { ...env, GH_TOKEN: ghToken } }));
+    }
     // Sandcastle's errors don't say whether the container came up, so the sandbox's own marker does.
     // It may not be the image (a branch conflict, Docker down), so the hint stays an "if".
     if (!existsSync(at(plan.run.started.host)) && !fresh) {
