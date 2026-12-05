@@ -47,3 +47,18 @@ export function runFailure(thrown: unknown): RunFailure {
   const resets = agent ? message.match(/You[’']ve hit your (?:[^\n]* )?limit · resets ([^\n]+)/)?.[1]?.trim() : undefined;
   return resets ? { kind: "usage-limit", resets, reason, dirty, agent: true } : { kind: "other", reason, dirty, agent };
 }
+
+/**
+ * A usage limit's reset as ISO 8601 UTC without milliseconds: the next occurrence of its time strictly
+ * after `now`. Only Claude's "<h>[:mm](am|pm) (UTC)" converts; any other text is undefined.
+ */
+export function resetsAt(resets: string, now: Date): string | undefined {
+  const m = resets.trim().match(/^(\d{1,2})(?::(\d{2}))?(am|pm) \(UTC\)$/i);
+  if (!m) return undefined;
+  const [hour, minute] = [Number(m[1]), Number(m[2] ?? 0)];
+  if (hour < 1 || hour > 12 || minute > 59) return undefined;
+  const at = new Date(now);
+  at.setUTCHours((hour % 12) + (m[3]!.toLowerCase() === "pm" ? 12 : 0), minute, 0, 0);
+  if (at <= now) at.setUTCDate(at.getUTCDate() + 1);
+  return at.toISOString().replace(".000Z", "Z");
+}

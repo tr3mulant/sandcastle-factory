@@ -7,13 +7,25 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
 import { emit, resultEvent, type ResultEvent } from "./events.ts";
-import { runFailure, type RunFailure } from "./run-failure.ts";
+import { resetsAt, runFailure, type RunFailure } from "./run-failure.ts";
 import { installHook, mergePackageList, planRun } from "./run-plan.ts";
 import { isStop, type Stop } from "./stop.ts";
 import { parseTarget } from "./target.ts";
 
-/** A reason the run can't go ahead: main prints only its message. */
-export class StopError extends Error {}
+/** A reason the run can't go ahead: main prints only its message, then exits as it says. */
+export class StopError extends Error {
+  /** 75 (EX_TEMPFAIL) for a usage limit, so a scheduler can back off; 1 otherwise. */
+  exitCode: number;
+
+  /** A usage limit's reset as ISO 8601 UTC, when its text converts: main prints it as `resets-at=`. */
+  resetsAt?: string;
+
+  constructor(message: string, { exitCode = 1, resetsAt }: { exitCode?: number; resetsAt?: string } = {}) {
+    super(message);
+    this.exitCode = exitCode;
+    this.resetsAt = resetsAt;
+  }
+}
 
 export type Deps = {
   run: typeof run;
@@ -346,7 +358,9 @@ export async function work(args: readonly string[], env: Record<string, string |
     // The gate (or the claim) failed: the claim event already printed why.
     if (existsSync(at(plan.run.started.host)) && !existsSync(at(plan.run.claimed.host))) throw new StopError(`#${issue} not claimed`);
     if (existsSync(at(plan.run.claimed.host))) {
-      throw new StopError(handBack(runFailure(error), { clone, repo, issue, branch, env: { ...env, GH_TOKEN: ghToken } }));
+      const failure = runFailure(error);
+      const exit = failure.kind === "usage-limit" ? { exitCode: 75, resetsAt: resetsAt(failure.resets, new Date()) } : {};
+      throw new StopError(handBack(failure, { clone, repo, issue, branch, env: { ...env, GH_TOKEN: ghToken } }), exit);
     }
     // Sandcastle's errors don't say whether the container came up, so the sandbox's own marker does.
     // It may not be the image (a branch conflict, Docker down), so the hint stays an "if".
