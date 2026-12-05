@@ -276,14 +276,15 @@ test("the devcontainer checkout skips the LFS smudge filter, which would use the
 });
 
 // A clone that already has these local agent/* branches, each with these PRs (newest first).
-// A PR's head is in acme/widget-api itself unless it names another owner.
+// A PR's head is in acme/widget-api itself unless it names another owner, and is the branch's tip.
 async function withBranches(prs: Record<string, object[]>, env: Record<string, string> = {}) {
   const s = setup({ "composer.json": composerJson }, { env });
   await s.work(); // clones; no agent/* branches yet, so no PR lookups
   for (const [branch, list] of Object.entries(prs)) {
     execFileSync("git", ["-C", s.clone, "branch", branch, "origin/HEAD"]);
+    const headRefOid = execFileSync("git", ["-C", s.clone, "rev-parse", branch], { encoding: "utf8" }).trim();
     mkdirSync(dirname(join(s.fake, "prs", branch)), { recursive: true });
-    writeFileSync(join(s.fake, "prs", branch), JSON.stringify(list.map((pr) => ({ headRepositoryOwner: { login: "acme" }, ...pr }))));
+    writeFileSync(join(s.fake, "prs", branch), JSON.stringify(list.map((pr) => ({ headRepositoryOwner: { login: "acme" }, headRefOid, ...pr }))));
   }
   const branches = () => execFileSync("git", ["-C", s.clone, "for-each-ref", "--format=%(refname:short)", "refs/heads/"], { encoding: "utf8" }).trim().split("\n");
   return { ...s, branches };
@@ -343,8 +344,21 @@ test("a closed PR from a fork with the same branch name doesn't count as the bra
   const s = await withBranches({
     "agent/issue-1": [{ number: 21, state: "CLOSED", ...fork }],
     "agent/issue-2": [{ number: 22, state: "CLOSED", ...fork }, { number: 20, state: "OPEN" }],
+    // A deleted fork has no owner; it's skipped like any other fork.
+    "agent/issue-5": [{ number: 25, state: "OPEN", headRepositoryOwner: null }, { number: 24, state: "MERGED" }],
   });
   await logged(() => s.work());
   assert.ok(s.branches().includes("agent/issue-1"));
   assert.ok(s.branches().includes("agent/issue-2"));
+  assert.ok(!s.branches().includes("agent/issue-5"));
+});
+
+test("a finished agent/* branch with commits its PR never got is kept", async () => {
+  const s = await withBranches({ "agent/issue-1": [{ number: 11, state: "CLOSED" }] });
+  // A run that committed but was blocked, so never pushed.
+  const tip = execFileSync("git", ["-C", s.clone, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-p", "agent/issue-1", "-m", "unpushed", "agent/issue-1^{tree}"], { encoding: "utf8" }).trim();
+  execFileSync("git", ["-C", s.clone, "branch", "-f", "agent/issue-1", tip]);
+  const out = await logged(() => s.work());
+  assert.ok(s.branches().includes("agent/issue-1"));
+  assert.deepEqual([...out.log, ...out.error].filter((l) => l.includes("agent/issue-1")), []);
 });
