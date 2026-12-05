@@ -1,7 +1,7 @@
 import { allows } from "../versions.ts";
 import { type Detected, type Files, toolchainOnly } from "./stack.ts";
 
-// Official php images, oldest first. Detection picks the lowest one require.php allows.
+/** Official php images, oldest first. Detection picks the lowest one require.php allows. */
 const PHP_VERSIONS = ["8.2", "8.3", "8.4", "8.5"];
 
 type Requires = { require?: Record<string, string>; "require-dev"?: Record<string, string> };

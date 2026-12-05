@@ -7,7 +7,7 @@ import { isStop, type Stop } from "./stop.ts";
 
 export const STACK_PRIORITY: Detector[] = [detectPhp, detectPython, detectGo, detectNode];
 
-// Installed in every Detection image so typical native builds work without an Override.
+/** Installed in every Detection image so typical native builds work without an Override. */
 const SYSTEM_LIBRARIES = [
   "build-essential", "pkg-config", "git", "curl", "ca-certificates", "unzip", "zip",
   "libssl-dev", "zlib1g-dev", "libzip-dev", "libicu-dev", "libxml2-dev", "libxslt1-dev", "libonig-dev",
@@ -16,7 +16,7 @@ const SYSTEM_LIBRARIES = [
   "libpng-dev", "libjpeg-dev", "libfreetype-dev", "libwebp-dev", "libmagickwand-dev",
 ];
 
-// The Base Image Detection builds: the top Stack's FROM, every other Stack copied in.
+/** The Base Image Detection builds: the top Stack's FROM, every other Stack copied in. */
 export function detectionBase(repo: string, overridePath: string, detected: Detected[]): { dockerfile: string; source: string } | Stop {
   const stacks: Stack[] = [];
   for (const d of detected) {

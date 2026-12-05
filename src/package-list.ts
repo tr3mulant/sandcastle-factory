@@ -1,21 +1,23 @@
 import type { Stop } from "./stop.ts";
 
-// A Debian package name, as apt takes it. Names end up in a RUN line, so nothing else gets through.
+/** A Debian package name, as apt takes it. Names end up in a RUN line, so nothing else gets through. */
 const APT_NAME = /^[a-z0-9][a-z0-9+.-]*[a-z0-9+.]$/;
 
 const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
-// One name per line; # comments ignored. The record has no comments: a # line there is rejected.
+/** One name per line; # comments ignored. The record has no comments: a # line there is rejected. */
 const listNames = (text: string) => lines(text).filter((l) => !l.startsWith("#"));
 
-// The dev's Package List: anything that isn't a Debian package name stops the run.
+/** The dev's Package List: anything that isn't a Debian package name stops the run. */
 export function parsePackageList(text: string, path: string): string[] | Stop {
   const names = listNames(text);
   const bad = names.find((n) => !APT_NAME.test(n));
   return bad === undefined ? names : { stop: `${path}: not an apt package name: ${bad}` };
 }
 
-// The Package List merge: the trust boundary for the run's record, which the agent's user can
-// write. Appends valid new names after the dev's lines, untouched; reports anything else.
+/**
+ * The Package List merge: the trust boundary for the run's record, which the agent's user can
+ * write. Appends valid new names after the dev's lines, untouched; reports anything else.
+ */
 export function mergePackageList(list: string, record: string): { list: string; added: string[]; rejected: string[] } {
   const known = new Set(listNames(list));
   const added: string[] = [];

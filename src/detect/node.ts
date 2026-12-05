@@ -1,11 +1,13 @@
 import { allows } from "../versions.ts";
 import { type Detected, type Files, type Reader, toolchainOnly } from "./stack.ts";
 
-// Official node images (majors still maintained), oldest first.
+/** Official node images (majors still maintained), oldest first. */
 const NODE_VERSIONS = ["22", "24", "26"];
 
-// First match wins. No lockfile: no install, so the factory never creates a lockfile the agent
-// might commit. Yarn's install depends on its major; see nodeInstall.
+/**
+ * First match wins. No lockfile: no install, so the factory never creates a lockfile the agent
+ * might commit. Yarn's install depends on its major; see nodeInstall.
+ */
 const BUN = { pm: "bun", install: "bun install --frozen-lockfile" };
 const NPM = { pm: "npm", install: "npm ci" };
 const NODE_LOCKFILES = [
@@ -17,9 +19,11 @@ const NODE_LOCKFILES = [
   { file: "npm-shrinkwrap.json", ...NPM },
 ];
 
-// Yarn 1 ignores --immutable (and may rewrite yarn.lock), so it gets --frozen-lockfile. It is
-// Yarn 1 when packageManager says yarn@1, or, with no Yarn packageManager, when yarn.lock lacks
-// the __metadata: block every Yarn 2+ lockfile has.
+/**
+ * Yarn 1 ignores --immutable (and may rewrite yarn.lock), so it gets --frozen-lockfile. It is
+ * Yarn 1 when packageManager says yarn@1, or, with no Yarn packageManager, when yarn.lock lacks
+ * the __metadata: block every Yarn 2+ lockfile has.
+ */
 function nodeInstall(read: Reader, lockfile: (typeof NODE_LOCKFILES)[number] | undefined, packageManager?: string) {
   if (lockfile?.pm !== "yarn") return lockfile?.install;
   const yarn = packageManager?.match(/^yarn@(\d+)\./)?.[1];

@@ -10,25 +10,29 @@ import { installHook, mergePackageList, planRun } from "./run-plan.ts";
 import { isStop, type Stop } from "./stop.ts";
 import { parseTarget } from "./target.ts";
 
-// A reason the run can't go ahead: main prints only its message.
+/** A reason the run can't go ahead: main prints only its message. */
 export class StopError extends Error {}
 
 export type Deps = {
   run: typeof run;
-  // Where Target Repos are cloned from, as <gitBaseUrl>/<owner>/<repo>.git.
+
+  /** Where Target Repos are cloned from, as <gitBaseUrl>/<owner>/<repo>.git. */
   gitBaseUrl?: string;
-  // The factory checkout, holding .repos/, .overrides/ and node_modules/.
+
+  /** The factory checkout, holding .repos/, .overrides/, src/ and node_modules/. */
   root?: string;
 };
 
-// The git arguments that make the factory's token the only credential: a one-shot helper reading
-// it from the environment, so it never lands in the clone's .git/config or remote URL.
+/**
+ * The git arguments that make the factory's token the only credential: a one-shot helper reading
+ * it from the environment, so it never lands in the clone's .git/config or remote URL.
+ */
 export const CREDENTIALS = [
   "-c", "credential.helper=",
   "-c", 'credential.helper=!f() { echo username=x-access-token; echo "password=$FACTORY_GH_TOKEN"; }; f',
 ];
 
-// The most of one Target Repo file Detection reads.
+/** The most of one Target Repo file Detection reads. */
 const MAX_FILE = 64 * 1024 * 1024;
 
 const PROMPT = fileURLToPath(new URL("../prompts/work-issue.md", import.meta.url));

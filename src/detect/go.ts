@@ -1,7 +1,7 @@
 import { allows } from "../versions.ts";
 import { type Detected, type Files, toolchainOnly } from "./stack.ts";
 
-// Official golang images (releases still maintained), oldest first.
+/** Official golang images (releases still maintained), oldest first. */
 const GO_VERSIONS = ["1.26", "1.27"];
 
 export function detectGo({ read }: Files, overridePath: string): Detected | undefined {
