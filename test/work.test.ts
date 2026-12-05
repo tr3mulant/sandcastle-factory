@@ -25,10 +25,12 @@ if [ "$n" = "\${FAKE_FAIL_TOOL:-docker}" ] && [ "$i" -le "\${FAKE_FAIL:-0}" ]; t
 exit 0
 `;
 
-// Records each call in $FAKE_DIR/gh-calls. Prints the PRs in $FAKE_DIR/prs/<--head branch> (default none);
-// the issue as the Claim Gate sees it from $FAKE_DIR/gate (default ready-for-agent, unassigned), through its --jq;
-// the issue's labels from $FAKE_DIR/issue (default agent:working) otherwise. Saves a comment to $FAKE_DIR/comment.
-// FAKE_GH_FAIL=1 fails every call like no network; FAKE_GH_FAIL_CMD="issue edit" (or that in $FAKE_DIR/fail-cmd) fails just that one.
+/**
+ * Records each call in $FAKE_DIR/gh-calls. Prints the PRs in $FAKE_DIR/prs/<--head branch> (default none);
+ * the issue as the Claim Gate sees it from $FAKE_DIR/gate (default ready-for-agent, unassigned), through its --jq;
+ * the issue's labels from $FAKE_DIR/issue (default agent:working) otherwise. Saves a comment to $FAKE_DIR/comment.
+ * FAKE_GH_FAIL=1 fails every call like no network; FAKE_GH_FAIL_CMD="issue edit" (or that in $FAKE_DIR/fail-cmd) fails just that one.
+ */
 const FAKE_GH = `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_DIR/gh-calls"
 if [ -n "\${FAKE_GH_FAIL:-}" ] || [ "$1 $2" = "\${FAKE_GH_FAIL_CMD:-$(cat "$FAKE_DIR/fail-cmd" 2>/dev/null)}" ]; then echo "fake gh failed" >&2; exit 1; fi
@@ -171,14 +173,12 @@ test("B2: a build printing over 1 MB still passes", async () => {
   assert.equal(s.runs.length, 1);
 });
 
-// A run whose build fails twice: its StopError message and its console.error output.
+// A run whose build fails twice: its failed result's reason and its console.error output.
 async function failedBuild(s: ReturnType<typeof setup>, ...args: string[]) {
-  let stop = "";
-  const out = await logged(() => s.work(...args).then(() => assert.fail("work() should stop"), (e: Error) => {
-    assert.ok(e instanceof StopError, e.stack);
-    stop = e.message;
-  }));
-  return { stop, error: out.error.join("\n") };
+  let result: ResultEvent | undefined;
+  const out = await logged(async () => (result = await s.work(...args)));
+  assert.equal(result!.outcome, "failed");
+  return { stop: result!.outcome === "failed" ? result!.reason : "", error: out.error.join("\n") };
 }
 
 test("B2: a build that fails twice shows its last 100 lines, its log and the --fresh command", async () => {
@@ -258,7 +258,7 @@ async function failedRun(step: (root: string) => void) {
   }) as unknown as Deps["run"];
   const error = mock.method(console, "error", () => {});
   try {
-    await assert.rejects(s.work());
+    assert.equal((await s.work()).outcome, "failed");
     return error.mock.calls.map((c) => String(c.arguments[0])).join("\n");
   } finally {
     error.mock.restore();
@@ -398,11 +398,13 @@ const LIMIT = "claude-code exited with code 1:\nYou've hit your 5-hour limit · 
 
 type Failed = { message?: string; tag?: string; commits?: number; issue?: object; prs?: object[]; fields?: object; breakClone?: boolean; ghFail?: string; events?: boolean };
 
-// A claimed run whose agent makes `commits` commits on agent/issue-7 (unpushed) and then fails with `tag`.
-// `prs`: the branch's PRs; `breakClone`: the clone is gone by the hand-back, so git can't count;
-// `issue`: the issue as the agent left it; `ghFail`: the gh command that fails after the claim.
-// `events`: --events mode, where work() returns the failed result instead of stopping.
-// Returns the StopError message or the result, the console.error lines, the gh calls after the claim and the comment posted.
+/**
+ * A claimed run whose agent makes `commits` commits on agent/issue-7 (unpushed) and then fails with `tag`.
+ * `prs`: the branch's PRs; `breakClone`: the clone is gone by the hand-back, so git can't count;
+ * `issue`: the issue as the agent left it; `ghFail`: the gh command that fails after the claim;
+ * `events`: --events mode. Returns the failed result, its reason, exit code and resetsAt, the
+ * console.error lines, the gh calls after the claim and the comment posted.
+ */
 async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, issue, prs, fields, breakClone, ghFail, events }: Failed = {}) {
   const s = setup({ "composer.json": composerJson });
   s.deps.events = events;
@@ -425,18 +427,13 @@ async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, iss
     if (breakClone) rmSync(join(s.clone, ".git"), { recursive: true });
     throw fiberFailure(tag, message, fields);
   }) as unknown as Deps["run"];
-  let stopError: StopError | undefined;
   let result: ResultEvent | undefined;
-  const out = await logged(() => s.work().then((r) => {
-    assert.ok(events, "work() should stop");
-    result = r;
-  }, (e: Error) => {
-    assert.ok(e instanceof StopError, e.stack);
-    stopError = e;
-  }));
+  const out = await logged(async () => (result = await s.work()));
+  assert.equal(result!.outcome, "failed");
+  const failed = result as Extract<ResultEvent, { outcome: "failed" }>;
   const ghCalls = s.faked("gh-calls").trim().split("\n").slice(claimCalls);
   const comment = existsSync(join(s.fake, "comment")) ? s.faked("comment") : undefined;
-  return { stop: stopError?.message ?? "", exitCode: stopError?.exitCode, resetsAt: stopError?.resetsAt, result, error: out.error.join("\n"), ghCalls, comment };
+  return { stop: failed.reason, exitCode: exitCode(failed), resetsAt: failed.resetsAt, result, error: out.error.join("\n"), ghCalls, comment };
 }
 
 test("a usage limit hands the issue back, comments, and stops with a short message", async () => {
@@ -499,7 +496,7 @@ test("a usage limit whose reset doesn't convert still exits 75, without a timest
   assert.equal(r.resetsAt, undefined);
 });
 
-// A run the Claim Gate stops: its StopError message, console lines, gh calls and whether anything was built or run.
+/** A run the Claim Gate stops: its StopError message, console lines, gh calls and whether anything was built or run. */
 async function refused(gate: object | undefined, env: Record<string, string> = {}) {
   const s = setup({ "composer.json": composerJson }, { env });
   if (gate) writeFileSync(join(s.fake, "gate"), JSON.stringify(gate));
@@ -534,7 +531,9 @@ test("a sandbox that never starts after the claim hands the issue back", async (
   s.deps.run = (async () => {
     throw fiberFailure("DockerError", "docker daemon not running");
   }) as unknown as Deps["run"];
-  await logged(() => assert.rejects(s.work(), (e: Error) => e instanceof StopError && /^run failed after claiming\. #7 handed back;/.test(e.message)));
+  let result: ResultEvent | undefined;
+  await logged(async () => (result = await s.work()));
+  assert.match(result?.outcome === "failed" ? result.reason : "", /^run failed after claiming\. #7 handed back;/);
   assert.match(s.faked("comment"), /docker daemon not running/);
 });
 
@@ -700,17 +699,20 @@ test("a run that signals completion with no PR and no ready-for-human failed, an
   assert.match(r.comment!, /the agent finished without opening a PR or marking the issue ready-for-human/);
 });
 
-test("a failed label lookup warns and the run counts as not blocked", async () => {
-  const s = setup({ "composer.json": composerJson });
-  // Only after the claim: the Claim Gate's own issue view must pass.
-  s.deps.run = (async () => {
-    writeFileSync(join(s.fake, "fail-cmd"), "issue view");
-    return RETURNED;
-  }) as unknown as Deps["run"];
-  let result;
-  const out = await logged(async () => (result = await s.work()));
-  assert.equal(result!.outcome, "failed");
-  assert.ok(out.error.some((l) => l.startsWith("warning: can't look up #7's labels: ")), out.error.join("\n"));
+test("a failed label lookup fails the run with gh's error, never a guessed status", async () => {
+  for (const events of [false, true]) {
+    const s = setup({ "composer.json": composerJson });
+    s.deps.events = events;
+    // Only after the claim: the Claim Gate's own issue view must pass.
+    s.deps.run = (async () => {
+      writeFileSync(join(s.fake, "fail-cmd"), "issue view");
+      return RETURNED;
+    }) as unknown as Deps["run"];
+    let result: ResultEvent | undefined;
+    await logged(async () => (result = await s.work()));
+    assert.equal(result!.outcome, "failed");
+    assert.match(result!.outcome === "failed" ? result!.reason : "", /can't check whether #7 is blocked: .*fake gh failed/s, `events: ${events}`);
+  }
 });
 
 test("the Claim Gate and the claim run on the host before the image build, then the claim is printed", async () => {
@@ -735,7 +737,6 @@ test("the Claim Gate and the claim run on the host before the image build, then 
   assert.doesNotMatch(hooks, /gh issue|issue-claimed/);
 });
 
-// --events: tidepool's daemon is the only one that releases the issue, so the factory never hands back.
 test("--events: a usage limit leaves the issue alone, exits 75, and the failed result carries resets and the kept work", async () => {
   const r = await runFailed({ commits: 1, events: true });
   assert.deepEqual(r.ghCalls.filter((c) => !c.startsWith("pr list") && !c.startsWith("issue view")), []);

@@ -6,26 +6,14 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
-import { emit, resultEvent, type ResultEvent } from "./events.ts";
+import { emit, plural, resultEvent, type ResultEvent } from "./events.ts";
 import { resetsAt, runFailure, type RunFailure } from "./run-failure.ts";
 import { installHook, mergePackageList, planRun } from "./run-plan.ts";
 import { isStop, type Stop } from "./stop.ts";
 import { parseTarget } from "./target.ts";
 
-/** A reason the run can't go ahead: main prints only its message, then exits as it says. */
-export class StopError extends Error {
-  /** 75 (EX_TEMPFAIL) for a usage limit, so a scheduler can back off; 1 otherwise. */
-  exitCode: number;
-
-  /** A usage limit's reset as ISO 8601 UTC, when its text converts: main prints it as `resets-at=`. */
-  resetsAt?: string;
-
-  constructor(message: string, exit: { exitCode?: number; resetsAt?: string } = {}) {
-    super(message);
-    this.exitCode = exit.exitCode ?? 1;
-    this.resetsAt = exit.resetsAt;
-  }
-}
+/** A reason the run can't go ahead before the claim: main prints only its message. */
+export class StopError extends Error {}
 
 export type Deps = {
   run: typeof run;
@@ -36,7 +24,7 @@ export type Deps = {
   /** The factory checkout, holding .repos/, .overrides/, src/ and node_modules/. */
   root?: string;
 
-  /** --events mode: tidepool's daemon is the only one that releases the issue, so never hand back. */
+  /** --events mode: tidepool's daemon is the only one that hands the issue back, so the factory never does. */
   events?: boolean;
 };
 
@@ -67,14 +55,19 @@ function onPr(clone: string, branch: string, headRefOid: string): boolean {
   }
 }
 
+/** Runs gh and returns its stdout; throws with gh's stderr in the message. */
+function gh(env: Record<string, string | undefined>, args: string[], input?: string) {
+  return execFileSync("gh", args, { encoding: "utf8", stdio: "pipe", env, input });
+}
+
 /** The newest PR from `branch` of the Target Repo itself; throws if gh fails. */
 function newestPr(repo: string, branch: string, env: Record<string, string | undefined>) {
   const owner = repo.split("/")[0]!.toLowerCase();
   // --head matches the branch name in forks too, so keep only PRs from the Target Repo itself.
   // ponytail: looks at the newest 20 PRs for the name; enough unless forks reuse it heavily
-  const json = execFileSync("gh", [
+  const json = gh(env, [
     "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "20", "--json", "number,url,state,headRefOid,headRepositoryOwner",
-  ], { encoding: "utf8", stdio: "pipe", env });
+  ]);
   // headRepositoryOwner is null when the PR's fork was deleted.
   type Pr = { number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; headRefOid: string; headRepositoryOwner: { login: string } | null };
   // gh lists newest first.
@@ -119,17 +112,10 @@ function keptWork(clone: string, branch: string, dirty: boolean) {
     // Unknown, said so in the line; the caller's hand-back or result matters more.
   }
   const kept = [
-    count === undefined ? `unknown number of unpushed commits on ${branch}` : `${count || "no"} unpushed commit${count === 1 ? "" : "s"} on ${branch}`,
+    count === undefined ? `unknown number of unpushed commits on ${branch}` : `${count ? plural(count, "unpushed commit") : "no unpushed commits"} on ${branch}`,
     ...(dirty ? ["uncommitted changes kept in Sandcastle's worktree"] : []),
   ].join(", ");
   return { count, kept, any: count !== 0 || dirty };
-}
-
-/** What tidepool's daemon needs from a failed run for its release comment: the usage limit reset, and any kept work. */
-function forDaemon(failure: RunFailure, clone: string, branch: string) {
-  const { kept, any } = keptWork(clone, branch, failure.dirty);
-  const at = failure.kind === "usage-limit" ? resetsAt(failure.resets, new Date()) : undefined;
-  return { ...(failure.kind === "usage-limit" ? { resets: failure.resets } : {}), ...(at ? { resetsAt: at } : {}), ...(any ? { kept } : {}) };
 }
 
 /**
@@ -143,7 +129,6 @@ function handBack(failure: RunFailure, { clone, repo, issue, branch, env }: { cl
   const heading = failure.agent ? "Agent run failed" : "Run failed after claiming";
   const lead = resets ? `usage limit hit, resets ${resets}.` : `${heading.toLowerCase()}.`;
   const rerun = `Rerun${resets ? " after reset" : ""}: npm run work -- ${repo} ${issue}`;
-  const gh = (args: string[], input?: string) => execFileSync("gh", args, { encoding: "utf8", stdio: "pipe", env, input });
 
   const { count, kept } = keptWork(clone, branch, failure.dirty);
 
@@ -151,22 +136,23 @@ function handBack(failure: RunFailure, { clone, repo, issue, branch, env }: { cl
   let next: string;
   try {
     const pr = newestPr(repo, branch, env);
-    const { labels } = JSON.parse(gh(["issue", "view", issue, "--repo", repo, "--json", "labels"])) as { labels: { name: string }[] };
+    const { labels } = JSON.parse(gh(env, ["issue", "view", issue, "--repo", repo, "--json", "labels"])) as { labels: { name: string }[] };
     if (pr?.state === "OPEN") {
       // A finished run keeps agent:working while its PR is open; a rerun would duplicate it.
       [status, next] = [`left claimed (PR #${pr.number} is open)`, `Review PR #${pr.number}.`];
     } else if (labels.some((l) => l.name === "agent:working")) {
-      gh(["issue", "edit", issue, "--repo", repo, "--remove-assignee", "@me", "--remove-label", "agent:working", "--add-label", "ready-for-agent"]);
+      gh(env, ["issue", "edit", issue, "--repo", repo, "--remove-assignee", "@me", "--remove-label", "agent:working", "--add-label", "ready-for-agent"]);
       [status, next] = ["handed back", rerun];
     } else {
       [status, next] = ["left as is (no agent:working label)", "The Claim Gate takes it again once it is ready-for-agent."];
     }
   } catch (error) {
-    return `${lead} Handing #${issue} back failed: ${(error as Error).message.trim()}\nReset it by hand: unassign it, remove agent:working, add ready-for-agent. ${rerun}`;
+    // Nor will the comment carry the reason: show it here.
+    return `${lead} Handing #${issue} back failed: ${(error as Error).message.trim()}\n${failure.reason}\nReset it by hand: unassign it, remove agent:working, add ready-for-agent. ${rerun}`;
   }
 
   try {
-    gh(["issue", "comment", issue, "--repo", repo, "--body-file", "-"], [
+    gh(env, ["issue", "comment", issue, "--repo", repo, "--body-file", "-"], [
       `## ${heading}`,
       ...(failure.reason ? ["```text\n" + failure.reason + "\n```"] : []),
       ...(resets ? [`Usage limit resets ${resets}.`] : []),
@@ -185,7 +171,7 @@ function stopOn<T extends object>(result: T | Stop): T {
   return result;
 }
 
-/** Runs one issue and returns its `result` event; throws StopError when it fails in a way the dev can act on. */
+/** Runs one issue and returns its `result` event, failed ones past the claim included; throws StopError when it stops before the claim. */
 export async function work(args: readonly string[], env: Record<string, string | undefined>, deps: Deps): Promise<ResultEvent> {
   const { gitBaseUrl = "https://github.com", root = process.cwd() } = deps;
   const at = (path: string) => resolve(root, path);
@@ -275,10 +261,9 @@ export async function work(args: readonly string[], env: Record<string, string |
   // ponytail: a gh failure partway through the edit (unverified whether gh makes one API call or
   // several) would leave a partial claim reported as refused; check the issue after a failed edit if it bites.
   try {
-    const gh = (...ghArgs: string[]) => execFileSync("gh", ghArgs, { encoding: "utf8", stdio: "pipe", env: ghEnv });
-    gh("issue", "view", issue, "--repo", repo, "--json", "labels,assignees", "--jq", plan.run.claimGate);
-    gh("label", "create", "agent:working", "--repo", repo, "--color", "FBCA04", "--description", "An agent is working on this issue", "--force");
-    gh("issue", "edit", issue, "--repo", repo, "--add-assignee", "@me", "--add-label", "agent:working", "--remove-label", "ready-for-agent");
+    gh(ghEnv, ["issue", "view", issue, "--repo", repo, "--json", "labels,assignees", "--jq", plan.run.claimGate]);
+    gh(ghEnv, ["label", "create", "agent:working", "--repo", repo, "--color", "FBCA04", "--description", "An agent is working on this issue", "--force"]);
+    gh(ghEnv, ["issue", "edit", issue, "--repo", repo, "--add-assignee", "@me", "--add-label", "agent:working", "--remove-label", "ready-for-agent"]);
   } catch (error) {
     const { stderr, message } = error as { stderr?: string; message: string };
     emit({ type: "claim", issue, claimed: false, reason: (stderr || message).trim() });
@@ -287,17 +272,27 @@ export async function work(args: readonly string[], env: Record<string, string |
   emit({ type: "claim", issue, claimed: true });
 
   try {
-    return await claimed();
+    return await buildAndRun();
   } catch (error) {
-    // Past the claim, any failure hands the issue back, so it's never left claimed by a dead run;
-    // in --events mode the daemon does, from this result.
-    const failure = runFailure(error);
-    if (deps.events) return { type: "result", outcome: "failed", reason: failure.reason, ...forDaemon(failure, clone, branch) };
-    const exit = failure.kind === "usage-limit" ? { exitCode: 75, resetsAt: resetsAt(failure.resets, new Date()) } : {};
-    throw new StopError(handBack(failure, { clone, repo, issue, branch, env: ghEnv }), exit);
+    // Past the claim, any failure hands the issue back, so it's never left claimed by a dead run.
+    return failedAfterClaim(runFailure(error));
   }
 
-  async function claimed(): Promise<ResultEvent> {
+  /**
+   * The failed result of a run past the claim. With a usage limit it carries `resets`, and `resetsAt`
+   * when that converts. In --events mode the daemon hands the issue back, so the result keeps the plain
+   * reason and adds the kept work; otherwise the factory hands it back and the reason is its line.
+   */
+  function failedAfterClaim(failure: RunFailure, log: { log?: string } = {}): ResultEvent {
+    const at = failure.kind === "usage-limit" ? resetsAt(failure.resets, new Date()) : undefined;
+    const usage = { ...(failure.kind === "usage-limit" ? { resets: failure.resets } : {}), ...(at ? { resetsAt: at } : {}) };
+    if (!deps.events) return { type: "result", outcome: "failed", reason: handBack(failure, { clone, repo, issue, branch, env: ghEnv }), ...log, ...usage };
+    const { kept, any } = keptWork(clone, branch, failure.dirty);
+    return { type: "result", outcome: "failed", reason: failure.reason, ...log, ...usage, ...(any ? { kept } : {}) };
+  }
+
+  /** Builds the Sandbox Image, runs the agent and returns the run's result. */
+  async function buildAndRun(): Promise<ResultEvent> {
     if (plan.base.devcontainer) {
       // devcontainer build sees origin/HEAD, not the clone's working tree. A checkout, not git
       // archive, so export-ignored files are there too; a throwaway index leaves the clone's alone.
@@ -408,22 +403,21 @@ export async function work(args: readonly string[], env: Record<string, string |
     } catch (error) {
       emit({ type: "message", level: "warning", text: `can't look up the PR for ${branch}: ${(error as Error).message.trim()}` });
     }
-    // The agent marks itself blocked with ready-for-human. A failed lookup counts as not blocked: the
-    // hand-back below leaves an issue without agent:working alone anyway.
+    const dirty = Boolean(result.preservedWorktreePath);
+    const log = result.logFilePath ? { log: result.logFilePath } : {};
+    // The agent marks itself blocked with ready-for-human. A failed lookup fails the run: its status would be a guess.
     let blocked = false;
     if (!pr) {
       try {
-        const json = execFileSync("gh", ["issue", "view", issue, "--repo", repo, "--json", "labels"], { encoding: "utf8", stdio: "pipe", env: ghEnv });
+        const json = gh(ghEnv, ["issue", "view", issue, "--repo", repo, "--json", "labels"]);
         blocked = (JSON.parse(json) as { labels: { name: string }[] }).labels.some((l) => l.name === "ready-for-human");
       } catch (error) {
-        emit({ type: "message", level: "warning", text: `can't look up #${issue}'s labels: ${(error as Error).message.trim()}` });
+        return failedAfterClaim({ kind: "other", agent: false, reason: `can't check whether #${issue} is blocked: ${(error as Error).message.trim()}`, dirty }, log);
       }
     }
     const event = resultEvent(result, { pr, blocked });
     if (event.outcome !== "failed") return event;
     // Returned, so the claim succeeded: the agent stopped on its own before finishing.
-    const failure: RunFailure = { kind: "other", agent: true, reason: event.reason, dirty: Boolean(result.preservedWorktreePath) };
-    if (deps.events) return { ...event, ...forDaemon(failure, clone, branch) };
-    return { ...event, reason: handBack(failure, { clone, repo, issue, branch, env: ghEnv }) };
+    return failedAfterClaim({ kind: "other", agent: true, reason: event.reason, dirty }, log);
   }
 }

@@ -35,10 +35,10 @@ export type RunEvent =
       reason: string;
       log?: string;
 
-      /** --events only: when Claude's usage limit resets, as Claude says it. */
+      /** When Claude's usage limit resets, as Claude says it. Set only past the claim. */
       resets?: string;
 
-      /** --events only: `resets` as ISO 8601 UTC, when it converts. */
+      /** `resets` as ISO 8601 UTC, when it converts: main prints it as `resets-at=`. */
       resetsAt?: string;
 
       /** --events only: the unpushed commits and uncommitted changes the run left, as one line. */
@@ -66,7 +66,12 @@ export function resultEvent(
   if (pr) return { type: "result", outcome: "pr_opened", branch, commits, pr, ...log };
   if (blocked) return { type: "result", outcome: "blocked", branch, commits, ...log };
   const what = result.completionSignal ? "finished without opening a PR or marking the issue ready-for-human" : "stopped without finishing";
-  return { type: "result", outcome: "failed", reason: `the agent ${what} (${commits} commit${commits === 1 ? "" : "s"} on ${branch})`, ...log };
+  return { type: "result", outcome: "failed", reason: `the agent ${what} (${plural(commits, "commit")} on ${branch})`, ...log };
+}
+
+/** `n` and the noun, plural unless `n` is 1: "1 commit", "0 commits". */
+export function plural(n: number, noun: string) {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
 /** The process exit code for a run's result: 75 (EX_TEMPFAIL) for a usage limit, so a scheduler can back off. */
@@ -111,7 +116,7 @@ export function render(event: RunEvent): string {
     case "result":
       return event.outcome === "failed"
         ? `failed: ${event.reason}${event.log ? `. Log: ${event.log}` : ""}`
-        : `done: ${event.outcome === "pr_opened" ? `PR ${event.pr}` : "no PR"} (${event.commits} commit${event.commits === 1 ? "" : "s"} on ${event.branch})`;
+        : `done: ${event.outcome === "pr_opened" ? `PR ${event.pr}` : "no PR"} (${plural(event.commits, "commit")} on ${event.branch})`;
   }
 }
 
