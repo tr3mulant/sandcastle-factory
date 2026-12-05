@@ -1,0 +1,265 @@
+// work() against real git and fake docker, devcontainer and Sandcastle run: no daemon, network or tokens.
+import { mock, test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { RunOptions } from "@ai-hero/sandcastle";
+import { CREDENTIALS, type Deps, work } from "../src/work.ts";
+
+// Records each call's arguments, stdin, build context and --config check under $FAKE_DIR.
+// FAKE_LINES=N prints N lines; FAKE_FAIL=N makes the first N calls of FAKE_FAIL_TOOL (default docker) fail.
+const FAKE = `#!/bin/sh
+d=$FAKE_DIR; n=$(basename "$0")
+i=$(( $(cat "$d/$n.count" 2>/dev/null || echo 0) + 1 )); echo "$i" > "$d/$n.count"
+printf '%s\\n' "$n $*" >> "$d/calls"
+cat > "$d/$n.$i.stdin"
+for a; do last=$a; done
+if [ "$n" = docker ] && [ "$1" = build ] && [ -d "$last" ]; then (cd "$last" && find . -type f | sort) > "$d/$n.$i.context"; fi
+prev=; for a; do if [ "$prev" = --config ]; then if [ -f "$a" ]; then echo yes; else echo no; fi > "$d/$n.$i.config"; fi; prev=$a; done
+if [ -n "\${FAKE_LINES:-}" ]; then seq 1 "$FAKE_LINES" | sed 's/^/output line /'; fi
+if [ "$n" = "\${FAKE_FAIL_TOOL:-docker}" ] && [ "$i" -le "\${FAKE_FAIL:-0}" ]; then echo "fake $n failed" >&2; exit 1; fi
+exit 0
+`;
+
+const composerJson = JSON.stringify({ require: { php: "^8.4" } });
+
+type Setup = { devcontainerCli?: boolean; env?: Record<string, string> };
+
+// A Target Repo acme/widget-api with these files, a bare remote for it, and a factory root.
+function setup(files: Record<string, string>, { devcontainerCli = true, env = {} }: Setup = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "work-"));
+  const root = join(dir, "factory");
+  const fake = join(dir, "fake");
+  const bin = join(dir, "bin");
+  const source = join(dir, "source");
+  for (const d of [root, fake, bin, source]) mkdirSync(d);
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(source, file)), { recursive: true });
+    writeFileSync(join(source, file), text);
+  }
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { stdio: "pipe" });
+  git("-C", source, "init", "-q", "-b", "main");
+  git("-C", source, "add", "-A");
+  git("-C", source, "commit", "-q", "-m", "fixture");
+  git("clone", "-q", "--bare", source, join(dir, "remotes/acme/widget-api.git"));
+  writeFileSync(join(bin, "docker"), FAKE, { mode: 0o755 });
+  if (devcontainerCli) {
+    mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
+    writeFileSync(join(root, "node_modules/.bin/devcontainer"), FAKE, { mode: 0o755 });
+  }
+  const runs: RunOptions[] = [];
+  const deps: Deps = {
+    run: (async (options: RunOptions) => {
+      runs.push(options);
+      return {};
+    }) as unknown as Deps["run"],
+    gitBaseUrl: `file://${dir}/remotes`,
+    root,
+  };
+  const fullEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_DIR: fake, CLAUDE_CODE_OAUTH_TOKEN: "c", GH_TOKEN: "g", ...env };
+  const clone = join(root, ".repos/acme/widget-api");
+  return {
+    root,
+    clone,
+    runs,
+    deps,
+    work: (...args: string[]) => work(["acme/widget-api", "7", ...args], fullEnv, deps),
+    calls: () => readFileSync(join(fake, "calls"), "utf8").trim().split("\n"),
+    faked: (file: string) => readFileSync(join(fake, file), "utf8"),
+  };
+}
+
+test("a run clones the Target Repo, builds its image and starts Sandcastle", async () => {
+  const s = setup({ "composer.json": composerJson });
+  await s.work();
+  assert.ok(existsSync(join(s.clone, ".git")));
+  assert.ok(readFileSync(join(s.clone, ".git/info/exclude"), "utf8").split("\n").includes(".sandcastle/"));
+  const dockerfile = s.faked("docker.1.stdin");
+  assert.match(dockerfile, /^FROM php:8\.4-cli-trixie$/m);
+  assert.match(dockerfile, /useradd .*agent/);
+  assert.match(s.calls()[0], /^docker build -t sandcastle:acme__widget-api .* -f - .*\.overrides\/acme__widget-api$/);
+  assert.equal(s.runs.length, 1);
+  const [options] = s.runs;
+  assert.equal(options.cwd, s.clone);
+  assert.deepEqual(options.promptArgs, {
+    ISSUE_NUMBER: "7",
+    PACKAGES_ADDED: "/home/agent/.factory-run/packages-added",
+    INSTALL_FAILED: "/home/agent/.factory-run/install-failed",
+  });
+  assert.match(String(options.promptFile), /\/prompts\/work-issue\.md$/);
+  assert.deepEqual(options.branchStrategy, { type: "branch", branch: "agent/issue-7", baseBranch: "origin/HEAD" });
+  assert.equal(options.sandbox.name, "docker");
+});
+
+test("a second run fetches instead of cloning, and merges the agent's packages into the Package List", async () => {
+  const s = setup({ "composer.json": composerJson });
+  await s.work();
+  s.deps.run = (async () => {
+    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/packages-added"), "libpng-dev\n");
+    return {};
+  }) as unknown as Deps["run"];
+  await s.work();
+  assert.equal(readFileSync(join(s.root, ".overrides/acme__widget-api/packages"), "utf8"), "libpng-dev\n");
+});
+
+test("git uses the factory's token even when a credential helper is scoped to github.com", () => {
+  const home = mkdtempSync(join(tmpdir(), "home-"));
+  writeFileSync(join(home, ".gitconfig"), '[credential "https://github.com"]\n\thelper = "!f() { echo username=me; echo password=wrong; }; f"\n');
+  const out = execFileSync("git", [...CREDENTIALS, "credential", "fill"], {
+    input: "protocol=https\nhost=github.com\n\n",
+    env: { ...process.env, HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_NOSYSTEM: "1", FACTORY_GH_TOKEN: "factory" },
+  }).toString();
+  assert.match(out, /^password=factory$/m);
+});
+
+const hookCommands = (options: RunOptions) => (options.hooks?.sandbox?.onSandboxReady ?? []).map((h) => h.command).join("\n");
+
+test("B1: a lockfile over 1 MB is still read, so its install runs", async () => {
+  const s = setup({ "package.json": "{}", "package-lock.json": JSON.stringify({ pad: "x".repeat(2 * 1024 * 1024) }) });
+  await s.work();
+  assert.match(hookCommands(s.runs[0]), /'npm ci'/);
+});
+
+test("B1: a missing lockfile is still missing, so there's no install", async () => {
+  const s = setup({ "package.json": "{}" });
+  await s.work();
+  assert.doesNotMatch(hookCommands(s.runs[0]), /npm ci/);
+});
+
+test("B1: a file over the 64 MiB cap stops the run and names the file", async () => {
+  const s = setup({ "composer.json": composerJson, "composer.lock": "x".repeat(64 * 1024 * 1024 + 1) });
+  await assert.rejects(s.work(), /composer\.lock.*64 MiB/);
+  assert.equal(s.runs.length, 0);
+});
+
+// 200 lines plus the fake's own failure line: the last 100 start at line 102.
+const tail100 = [...Array.from({ length: 99 }, (_, i) => `output line ${i + 102}`), "fake docker failed"].join("\n");
+
+test("B2: a build printing over 1 MB still passes", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FAKE_LINES: "150000" } });
+  await s.work();
+  assert.equal(s.runs.length, 1);
+});
+
+test("B2: a build that fails twice shows its last 100 lines, its log and the --fresh command", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FAKE_LINES: "200", FAKE_FAIL: "2" } });
+  const error = await s.work().then(() => assert.fail("work() should stop"), (e: Error) => e.message);
+  assert.ok(error.startsWith(`${tail100}\n`), error.slice(0, 300));
+  const log = join(s.clone, ".sandcastle/logs/build-sandcastle-acme__widget-api.log");
+  assert.ok(error.includes(log), error);
+  assert.ok(error.includes("npm run work -- acme/widget-api 7 --fresh"), error);
+  assert.match(readFileSync(log, "utf8"), /^output line 1$/m);
+  assert.equal(s.runs.length, 0);
+});
+
+test("B2: a build that fails once and then passes carries on", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FAKE_FAIL: "1" } });
+  await s.work();
+  assert.equal(s.calls().length, 2);
+  assert.equal(s.runs.length, 1);
+});
+
+const devcontainerJson = JSON.stringify({ build: { dockerfile: "Dockerfile" } });
+
+test("S1: the devcontainer workspace includes export-ignored files", async () => {
+  const s = setup({
+    ".gitattributes": "/.devcontainer export-ignore\n",
+    ".devcontainer/devcontainer.json": devcontainerJson,
+    ".devcontainer/Dockerfile": "FROM debian:trixie\n",
+  });
+  await s.work();
+  assert.match(s.calls()[0], /^devcontainer build /);
+  assert.equal(s.faked("devcontainer.1.config"), "yes\n");
+  assert.equal(execFileSync("git", ["-C", s.clone, "status", "--porcelain"]).toString(), "", "the clone's index and tree are untouched");
+});
+
+test("M2: the previous run's .run/ isn't sent to the next build", async () => {
+  const s = setup({ "composer.json": composerJson });
+  mkdirSync(join(s.root, ".overrides/acme__widget-api/.run"), { recursive: true });
+  writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/left-over"), "x");
+  await s.work();
+  assert.doesNotMatch(s.faked("docker.1.context"), /left-over/);
+});
+
+test("M3: a build that fails twice with a Package List names the list to edit", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FAKE_FAIL: "2" } });
+  mkdirSync(join(s.root, ".overrides/acme__widget-api"), { recursive: true });
+  writeFileSync(join(s.root, ".overrides/acme__widget-api/packages"), "no-such-package\n");
+  await assert.rejects(s.work(), (e: Error) =>
+    e.message.includes(`If the failure is in the Package List layer, edit ${join(s.root, ".overrides/acme__widget-api/packages")}`));
+});
+
+test("M3: without a Package List, a failed build doesn't mention one", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FAKE_FAIL: "2" } });
+  await assert.rejects(s.work(), (e: Error) => !e.message.includes("Package List"));
+});
+
+test("M4: a devcontainer base with no devcontainer CLI installed stops with npm ci", async () => {
+  const s = setup({ ".devcontainer/devcontainer.json": devcontainerJson }, { devcontainerCli: false });
+  await assert.rejects(s.work(), /node_modules\/\.bin\/devcontainer is missing: run `npm ci`/);
+  assert.ok(!existsSync(join(dirname(s.root), "fake/calls")), "nothing was built");
+});
+
+test("P2: a failed devcontainer build names the devcontainer's image", async () => {
+  const s = setup({ ".devcontainer/devcontainer.json": devcontainerJson }, { env: { FAKE_FAIL: "2", FAKE_FAIL_TOOL: "devcontainer" } });
+  await assert.rejects(s.work(), /image build failed twice for sandcastle-base:acme__widget-api\./);
+});
+
+// The run's console.error lines while work() runs, with run rejecting after an optional step.
+async function failedRun(step: (root: string) => void) {
+  const s = setup({ "composer.json": composerJson });
+  s.deps.run = (async () => {
+    step(s.root);
+    throw new Error("agent failed");
+  }) as unknown as Deps["run"];
+  const error = mock.method(console, "error", () => {});
+  try {
+    await assert.rejects(s.work(), /agent failed/);
+    return error.mock.calls.map((c) => String(c.arguments[0])).join("\n");
+  } finally {
+    error.mock.restore();
+  }
+}
+
+test("P2: the --fresh hint shows when the sandbox never started", async () => {
+  assert.match(await failedRun(() => {}), /The sandbox didn't start\. If the error above is about the image, rebuild it from scratch:\n  npm run work -- acme\/widget-api 7 --fresh/);
+});
+
+test("P2: no --fresh hint when the sandbox started and the run failed later", async () => {
+  const logged = await failedRun((root) => writeFileSync(join(root, ".overrides/acme__widget-api/.run/sandbox-started"), ""));
+  assert.doesNotMatch(logged, /--fresh/);
+});
+
+test("P2: the sandbox marks itself started, in the folder the host checks", async () => {
+  const s = setup({ "composer.json": composerJson });
+  await s.work();
+  assert.match(hookCommands(s.runs[0]), /^touch \/home\/agent\/\.factory-run\/sandbox-started && gh issue view 7 /m);
+});
+
+test("P3: --fresh pulls an image-only devcontainer's image before building it", async () => {
+  const s = setup({ ".devcontainer/devcontainer.json": JSON.stringify({ image: "debian:trixie" }) });
+  await s.work("--fresh");
+  const calls = s.calls();
+  assert.equal(calls[0], "docker pull debian:trixie");
+  assert.match(calls[1], /^devcontainer build .*--no-cache/);
+});
+
+test("P3: a pull that fails twice says pull, not build, and no --fresh hint", async () => {
+  const s = setup({ ".devcontainer/devcontainer.json": JSON.stringify({ image: "debian:trixie" }) }, { env: { FAKE_FAIL: "2" } });
+  const error = await s.work("--fresh").then(() => assert.fail("work() should stop"), (e: Error) => e.message);
+  assert.ok(error.includes(`image pull failed twice for debian:trixie. Full output: ${join(s.clone, ".sandcastle/logs/pull-debian-trixie.log")}`), error);
+  assert.doesNotMatch(error, /--fresh/);
+});
+
+test("the devcontainer checkout skips the LFS smudge filter, which would use the user's credentials", async () => {
+  // A fake git-lfs as a smudge filter, recording whether git-lfs would have skipped smudging.
+  const s = setup({ ".devcontainer/devcontainer.json": devcontainerJson, ".gitattributes": "big.bin filter=fake\n", "big.bin": "pointer\n" }, {
+    env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "filter.fake.smudge", GIT_CONFIG_VALUE_0: "git-lfs smudge" },
+  });
+  const fake = join(dirname(s.root), "fake");
+  writeFileSync(join(dirname(s.root), "bin/git-lfs"), `#!/bin/sh\necho "\${GIT_LFS_SKIP_SMUDGE:-unset}" >> "${fake}/lfs"\ncat\n`, { mode: 0o755 });
+  await s.work();
+  assert.equal(readFileSync(join(fake, "lfs"), "utf8").trim().split("\n").at(-1), "1");
+});

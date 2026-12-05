@@ -3,11 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "work": "sh -c 'git pull --ff-only -q && { npm run -s image -- \"$0\" >/dev/null 2>&1 || { echo \"image build failed, run: npm run image -- $0\" >&2; exit 1; }; } && tsx --env-file=.env work.ts \"$0\" \"$1\"'",
-    "image": "sh -c 'docker build -t sandcastle:$0 --build-arg AGENT_UID=$(id -u) --build-arg AGENT_GID=$(id -g) docker/$0'"
+    "work": "sh work.sh",
+    "test": "node --test test/",
+    "typecheck": "tsc"
   },
   "devDependencies": {
     "@ai-hero/sandcastle": "0.14.1",
+    "@devcontainers/cli": "0.91.0",
     "@types/node": "26.6.11",
     "tsx": "4.23.15",
     "typescript": "7.0.2"
