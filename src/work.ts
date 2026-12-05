@@ -173,7 +173,8 @@ export async function work(args: readonly string[], env: Record<string, string |
   const clone = at(clonePath);
 
   const git = (...gitArgs: string[]) =>
-    execFileSync("git", [...CREDENTIALS, ...gitArgs], { stdio: "inherit", env: { ...env, FACTORY_GH_TOKEN: ghToken } });
+    // git's stdout to stderr: in --events mode stdout carries only events.
+    execFileSync("git", [...CREDENTIALS, ...gitArgs], { stdio: ["inherit", 2, 2], env: { ...env, FACTORY_GH_TOKEN: ghToken } });
   if (!existsSync(clone)) git("clone", `${gitBaseUrl}/${repo}.git`, clone);
   else git("-C", clone, "fetch", "origin");
   const exclude = `${clone}/.git/info/exclude`;
@@ -376,8 +377,19 @@ export async function work(args: readonly string[], env: Record<string, string |
   } catch (error) {
     emit({ type: "message", level: "warning", text: `can't look up the PR for ${branch}: ${(error as Error).message.trim()}` });
   }
-  const event = resultEvent(result, pr);
-  if (event.ok) return event;
+  // The agent marks itself blocked with ready-for-human. A failed lookup counts as not blocked: the
+  // hand-back below leaves an issue without agent:working alone anyway.
+  let blocked = false;
+  if (!pr) {
+    try {
+      const json = execFileSync("gh", ["issue", "view", issue, "--repo", repo, "--json", "labels"], { encoding: "utf8", stdio: "pipe", env: ghEnv });
+      blocked = (JSON.parse(json) as { labels: { name: string }[] }).labels.some((l) => l.name === "ready-for-human");
+    } catch (error) {
+      emit({ type: "message", level: "warning", text: `can't look up #${issue}'s labels: ${(error as Error).message.trim()}` });
+    }
+  }
+  const event = resultEvent(result, { pr, blocked });
+  if (event.outcome !== "failed") return event;
   // Returned, so the claim hook succeeded: the agent stopped on its own before finishing.
   const failure: RunFailure = { kind: "other", agent: true, reason: event.reason, dirty: Boolean(result.preservedWorktreePath) };
   return { ...event, reason: handBack(failure, { clone, repo, issue, branch, env: ghEnv }) };
