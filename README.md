@@ -67,6 +67,8 @@ To refresh the image, add `--fresh`. It's the only refresh: it builds with `--pu
 npm run work -- <owner>/<repo> <issue-number> --fresh
 ```
 
+For tidepool, add `--events`: stdout then carries only the run's events, one JSON object per line (`{type, ts, …}`), and everything else (git, warnings, Sandcastle's own lines) goes to stderr. The last line is `result`, whose `outcome` is `pr_opened` (an open PR from `agent/issue-<n>`), `blocked` (the issue is labelled `ready-for-human`) or `failed` (with a `reason`; the exit code is then non-zero).
+
 What happens in the sandbox:
 
 1. **Gate + claim** (fixed step, before the agent): the run stops unless the issue has `ready-for-agent` and no assignee. Then it assigns the token's owner and swaps `ready-for-agent` → `agent:working`. Alongside it, each detected Stack installs its dependencies (as listed under Detection).

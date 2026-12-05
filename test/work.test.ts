@@ -583,7 +583,7 @@ test("a returned run's result names its open PR", async () => {
   writeFileSync(join(s.fake, "prs/agent/issue-7"), JSON.stringify([{ number: 9, url: "https://github.com/acme/widget-api/pull/9", state: "OPEN", headRepositoryOwner: { login: "acme" } }]));
   let result;
   await logged(async () => (result = await s.work()));
-  assert.deepEqual(result, { type: "result", ok: true, branch: "agent/issue-7", commits: 0, pr: "https://github.com/acme/widget-api/pull/9" });
+  assert.deepEqual(result, { type: "result", outcome: "pr_opened", branch: "agent/issue-7", commits: 0, pr: "https://github.com/acme/widget-api/pull/9" });
 });
 
 test("a gate refusal prints why the issue wasn't claimed", async () => {
@@ -625,26 +625,41 @@ test("a run that stops without finishing hands the issue back, and its result is
   // The host log path stays out of the public comment, but the dev still gets it.
   assert.doesNotMatch(r.comment!, /\/host\/l\.log/);
   assert.deepEqual(r.result, {
-    type: "result", ok: false, log: "/host/l.log",
+    type: "result", outcome: "failed", log: "/host/l.log",
     reason: "agent run failed. #7 handed back; no unpushed commits on agent/issue-7. Rerun: npm run work -- acme/widget-api 7",
   });
 });
 
-test("a run that stops without a signal but with its PR open is done, and the issue stays claimed", async () => {
+test("a run that stops without a signal but with its PR open opened a PR, and the issue stays claimed", async () => {
   const r = await runReturned({ prs: [{ number: 9, url: "https://github.com/acme/widget-api/pull/9", state: "OPEN" }] });
-  assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue edit") || c.startsWith("issue comment")), []);
-  assert.equal(r.result.ok, true);
-});
-
-test("a run that stops without finishing after losing agent:working leaves the issue as is and still fails", async () => {
-  const r = await runReturned({ issue: { labels: [{ name: "ready-for-human" }] } });
-  assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue edit")), []);
-  assert.equal(r.result.ok, false);
-  assert.match(r.result.ok ? "" : r.result.reason, /#7 left as is \(no agent:working label\)/);
-});
-
-test("a run that signals completion never touches the issue", async () => {
-  const r = await runReturned({ signal: "<promise>COMPLETE</promise>" });
   assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue ")), []);
-  assert.deepEqual(r.result, { type: "result", ok: true, branch: "agent/issue-7", commits: 0, log: "/host/l.log" });
+  assert.equal(r.result.outcome, "pr_opened");
+});
+
+test("a run that stops without finishing after losing agent:working to a human leaves the issue as is and still fails", async () => {
+  const r = await runReturned({ issue: { labels: [] } });
+  assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue edit")), []);
+  assert.equal(r.result.outcome, "failed");
+  assert.match(r.result.outcome === "failed" ? r.result.reason : "", /#7 left as is \(no agent:working label\)/);
+});
+
+test("a run whose agent marked the issue ready-for-human is blocked and never touches the issue", async () => {
+  const r = await runReturned({ signal: "<promise>COMPLETE</promise>", issue: { labels: [{ name: "ready-for-human" }] } });
+  assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue ") && !c.startsWith("issue view")), []);
+  assert.deepEqual(r.result, { type: "result", outcome: "blocked", branch: "agent/issue-7", commits: 0, log: "/host/l.log" });
+});
+
+test("a run that signals completion with no PR and no ready-for-human failed, and hands the issue back", async () => {
+  const r = await runReturned({ signal: "<promise>COMPLETE</promise>" });
+  assert.equal(r.result.outcome, "failed");
+  assert.ok(r.ghCalls.some((c) => c.includes("--add-label ready-for-agent")), r.ghCalls.join("\n"));
+  assert.match(r.comment!, /the agent finished without opening a PR or marking the issue ready-for-human/);
+});
+
+test("a failed label lookup warns and the run counts as not blocked", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FAKE_GH_FAIL_CMD: "issue view" } });
+  let result;
+  const out = await logged(async () => (result = await s.work()));
+  assert.equal(result!.outcome, "failed");
+  assert.ok(out.error.some((l) => l.startsWith("warning: can't look up #7's labels: ")), out.error.join("\n"));
 });
