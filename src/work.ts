@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
+import { agentFailure, type AgentFailure } from "./agent-failure.ts";
 import { installHook, mergePackageList, planRun } from "./run-plan.ts";
 import { isStop, type Stop } from "./stop.ts";
 import { parseTarget } from "./target.ts";
@@ -87,6 +88,43 @@ function pruneBranches(clone: string, repo: string, env: Record<string, string |
   }
 }
 
+/**
+ * After the agent failed past the claim: hands the issue back to the Claim Gate, if it still has
+ * agent:working, and comments why on it. Returns the line for the dev; if a step fails, the line
+ * still names the agent's failure and says what to finish by hand.
+ */
+function handBack(failure: AgentFailure, { clone, repo, issue, branch, env }: { clone: string; repo: string; issue: string; branch: string; env: Record<string, string | undefined> }) {
+  const resets = failure.kind === "usage-limit" ? failure.resets : undefined;
+  const head = resets ? `usage limit hit, resets ${resets}. ` : `agent run failed:\n${failure.reason}\n`;
+  const rerun = `${resets ? "Rerun after reset" : "Rerun"}: npm run work -- ${repo} ${issue}`;
+  const gh = (args: string[], input?: string) => execFileSync("gh", args, { encoding: "utf8", stdio: "pipe", env, input });
+  let handedBack = false;
+  try {
+    // The agent's commits no origin ref has: Sandcastle leaves them on the clone's branch. No branch counts 0.
+    const count = Number(execFileSync("git", ["-C", clone, "rev-list", "--count", "--ignore-missing", `refs/heads/${branch}`, "--not", "--remotes=origin"], { encoding: "utf8", stdio: "pipe" }));
+    const plural = count === 1 ? "" : "s";
+    const { labels } = JSON.parse(gh(["issue", "view", issue, "--repo", repo, "--json", "labels"])) as { labels: { name: string }[] };
+    // Without agent:working, the agent marked itself blocked or a human took over: their labels stand.
+    const working = labels.some((l) => l.name === "agent:working");
+    if (working) gh(["issue", "edit", issue, "--repo", repo, "--remove-assignee", "@me", "--remove-label", "agent:working", "--add-label", "ready-for-agent"]);
+    handedBack = true;
+    gh(["issue", "comment", issue, "--repo", repo, "--body-file", "-"], [
+      "## Agent run failed",
+      "```text\n" + failure.reason + "\n```",
+      ...(resets ? [`Usage limit resets ${resets}.`] : []),
+      count ? `\`${branch}\`: ${count} commit${plural} kept locally, not pushed. The next run continues from them.` : `\`${branch}\`: no commits.`,
+      `Rerun with \`npm run work -- ${repo} ${issue}\`.`,
+    ].join("\n\n"));
+    const kept = count ? `${count} unpushed commit${plural} kept on ${branch}` : `no commits on ${branch}`;
+    return `${head}#${issue} ${working ? "handed back" : "left as is (no agent:working label)"}; ${kept}. ${rerun}`;
+  } catch (error) {
+    const reason = (error as Error).message.trim();
+    return handedBack
+      ? `${head}#${issue} handed back, but commenting on it failed: ${reason}\n${rerun}`
+      : `${head}handing #${issue} back failed: ${reason}\nReset it by hand: unassign it, remove agent:working, add ready-for-agent. ${rerun}`;
+  }
+}
+
 function stopOn<T extends object>(result: T | Stop): T {
   if (isStop(result)) throw new StopError(result.stop);
   return result;
@@ -134,6 +172,7 @@ export async function work(args: readonly string[], env: Record<string, string |
     { read: (file) => (has(file) ? gitRead(file, ["show", `origin/HEAD:${file}`]) : undefined), exists: has },
   ));
   const { issue, fresh, freshCommand } = plan.target;
+  const branch = `agent/issue-${issue}`;
 
   // Docker's layer cache decides what rebuilds. One identical retry heals network glitches.
   // Output goes to a log beside Sandcastle's, never into memory; a second failure shows its end.
@@ -222,7 +261,7 @@ export async function work(args: readonly string[], env: Record<string, string |
     maxIterations: 1,
     // The agent commits on this branch, pushes it and opens a PR. main is protected: PRs only.
     // Sandcastle works in its own worktree, so the clone's working tree is never touched.
-    branchStrategy: { type: "branch", branch: `agent/issue-${issue}`, baseBranch: "origin/HEAD" },
+    branchStrategy: { type: "branch", branch, baseBranch: "origin/HEAD" },
     hooks: {
       sandbox: {
         // Sandbox hooks run in parallel, so each entry chains its own steps with &&.
@@ -244,6 +283,8 @@ export async function work(args: readonly string[], env: Record<string, string |
       },
     },
   }).catch((error) => {
+    const failure = agentFailure(error);
+    if (failure) throw new StopError(handBack(failure, { clone, repo, issue, branch, env: { ...env, GH_TOKEN: ghToken } }));
     // Sandcastle's errors don't say whether the container came up, so the sandbox's own marker does.
     // It may not be the image (a branch conflict, Docker down), so the hint stays an "if".
     if (!existsSync(at(plan.run.started.host)) && !fresh) {
