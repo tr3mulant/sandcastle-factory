@@ -237,160 +237,160 @@ export async function work(args: readonly string[], env: Record<string, string |
   writeFileSync(record, "");
 
   emit({ type: "message", level: "info", text: plan.base.source });
-  if (plan.base.devcontainer) {
-    // Self-update pulls code, not dependencies: say so rather than report a failed build.
-    const devcontainer = at("node_modules/.bin/devcontainer");
-    if (!existsSync(devcontainer)) throw new StopError("node_modules/.bin/devcontainer is missing: run `npm ci` in the factory checkout");
-    // devcontainer build sees origin/HEAD, not the clone's working tree. A checkout, not git
-    // archive, so export-ignored files are there too; a throwaway index leaves the clone's alone.
-    // ponytail: skips submodules and LFS content; check them out properly if a devcontainer needs them
-    const { pull } = plan.base.devcontainer;
-    if (pull) build(pull, "docker", ["pull", pull], { action: "pull" });
-    const scratch = mkdtempSync(join(tmpdir(), "sandcastle-devcontainer-"));
-    const workspace = join(scratch, "workspace");
-    try {
-      mkdirSync(workspace);
-      execFileSync("git", ["-C", clone, `--work-tree=${workspace}`, "checkout", "origin/HEAD", "--", "."], {
-        stdio: "pipe",
-        // The smudge filter would fetch LFS content with the user's credentials, not the factory's.
-        env: { ...env, GIT_INDEX_FILE: join(scratch, "index"), GIT_LFS_SKIP_SMUDGE: "1" },
-      });
-      build(plan.base.devcontainer.image, devcontainer, [
-        "build", "--workspace-folder", workspace, "--config", join(workspace, plan.base.devcontainer.config),
-        "--image-name", plan.base.devcontainer.image, ...(fresh ? ["--no-cache"] : []),
-      ]);
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
-    }
-  }
-  build(plan.image.name, "docker", [
-    // sandcastle-base:* only exists locally, so it can't be pulled; devcontainer build --no-cache refreshed it.
-    "build", "-t", plan.image.name, ...(fresh ? [...(plan.base.devcontainer ? [] : ["--pull"]), "--no-cache"] : []),
-    "--build-arg", `AGENT_UID=${process.getuid!()}`, "--build-arg", `AGENT_GID=${process.getgid!()}`,
-    "--build-arg", `CACHE_DATE=${new Date().toISOString().slice(0, 10)}`,
-    "--build-context", `factory=${FACTORY_CONTEXT}`, "-f", "-", at(plan.image.context),
-  ], {
-    input: plan.image.dockerfile,
-    // A name that passes validation can still not exist in apt, and --fresh never touches the list.
-    hint: plan.image.packages.length ? `If the failure is in the Package List layer, edit ${at(plan.image.packageList)}` : undefined,
-  });
+  // Self-update pulls code, not dependencies: say so rather than report a failed build.
+  const devcontainer = at("node_modules/.bin/devcontainer");
+  if (plan.base.devcontainer && !existsSync(devcontainer)) throw new StopError("node_modules/.bin/devcontainer is missing: run `npm ci` in the factory checkout");
 
-  // The Claim Gate's and install's outcomes, read from their markers once the hooks are done: at
-  // the agent's first event, or when the run ends without one.
-  let hooksReported = false;
-  const reportHooks = (error?: unknown) => {
-    if (hooksReported) return;
-    hooksReported = true;
-    if (!existsSync(at(plan.run.claimed.host))) {
-      // The gate (or the claim right after it) failed: the run's error says why.
-      if (error !== undefined && existsSync(at(plan.run.started.host))) emit({ type: "claim", issue, claimed: false, reason: runFailure(error).reason });
-      return;
-    }
-    emit({ type: "claim", issue, claimed: true });
-    if (plan.run.installCommands.length) emit({ type: "install", ok: !existsSync(at(plan.run.installFailed.host)) });
-  };
-
-  const result = await deps.run({
-    name: `${repo}#${issue}`,
-    cwd: clone,
-    // Tokens are passed explicitly: Sandcastle only forwards variables named in the Target
-    // Repo's .sandcastle/.env, and we keep that file out of Target Repos.
-    sandbox: docker({
-      imageName: plan.image.name,
-      env: { GH_TOKEN: plan.target.ghToken },
-      mounts: [{ hostPath: runDir, sandboxPath: plan.run.dir.sandbox }],
-    }),
-    agent: claudeCode("claude-opus-5-5", { env: { CLAUDE_CODE_OAUTH_TOKEN: plan.target.claudeToken } }),
-    promptFile: PROMPT,
-    // A file, so the run keeps a log; its agent events also reach the console as plain lines.
-    logging: {
-      type: "file",
-      path: join(clone, ".sandcastle/logs", `${branch.replace("/", "-")}.log`),
-      onAgentStreamEvent: (event) => {
-        reportHooks();
-        if (event.type === "text") emit({ type: "text", text: event.message });
-        else if (event.type === "toolCall") emit({ type: "toolCall", name: event.name, args: event.formattedArgs });
-      },
-    },
-    promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: plan.run.record.sandbox, INSTALL_FAILED: plan.run.installFailed.sandbox },
-    maxIterations: 1,
-    // The agent commits on this branch, pushes it and opens a PR. main is protected: PRs only.
-    // Sandcastle works in its own worktree, so the clone's working tree is never touched.
-    branchStrategy: { type: "branch", branch, baseBranch: "origin/HEAD" },
-    hooks: {
-      sandbox: {
-        // Sandbox hooks run in parallel, so each entry chains its own steps with &&.
-        onSandboxReady: [
-          {
-            // The Claim Gate, before the agent starts. Fails the run unless a human approved the
-            // issue (ready-for-agent) and nobody has claimed it (no assignee). The marker comes
-            // first, so it's there however the gate ends.
-            command: [
-              `touch ${plan.run.started.sandbox}`,
-              `gh issue view ${issue} --json labels,assignees --jq '${plan.run.claimGate}'`,
-              `gh label create agent:working --color FBCA04 --description "An agent is working on this issue" --force`,
-              `gh issue edit ${issue} --add-assignee @me --add-label agent:working --remove-label ready-for-agent`,
-              `touch ${plan.run.claimed.sandbox}`,
-              `gh auth setup-git`, // lets git push over HTTPS with GH_TOKEN
-            ].join(" && "),
-          },
-          ...(plan.run.installCommands.length ? [{ command: installHook(plan.run.installCommands, plan.run.dir.sandbox), timeoutMs: 600_000 }] : []),
-        ],
-      },
-    },
-  }).catch((error) => {
-    reportHooks(error);
-    // Only the marker tells this run's claim from another run's that this run's gate refused: the
-    // error can't, since the install hook runs in parallel with the gate.
-    // ponytail: the install hook runs Target Repo code that could touch the marker, so a refused run
-    // would try to hand back another run's claim; the open-PR and agent:working guards still apply.
-    // Harden it (a marker only the gate's user can write) if Target Repos stop being the dev's own.
-    // The gate (or the claim) failed: the claim event already printed why.
-    if (existsSync(at(plan.run.started.host)) && !existsSync(at(plan.run.claimed.host))) throw new StopError(`#${issue} not claimed`);
-    if (existsSync(at(plan.run.claimed.host))) {
-      throw new StopError(handBack(runFailure(error), { clone, repo, issue, branch, env: ghEnv }));
-    }
-    // Sandcastle's errors don't say whether the container came up, so the sandbox's own marker does.
-    // It may not be the image (a branch conflict, Docker down), so the hint stays an "if".
-    if (!existsSync(at(plan.run.started.host)) && !fresh) {
-      emit({ type: "message", level: "error", text: `The sandbox didn't start. If the error above is about the image, rebuild it from scratch:\n  ${freshCommand}` });
-    }
-    throw error;
-  }).finally(() => {
-    // Also after failed or blocked runs, so the next image keeps what this one was missing.
-    // The agent can replace the record with a symlink (to a host file, /dev/zero, ...): read only a regular file.
-    const isFile = lstatSync(record, { throwIfNoEntry: false })?.isFile();
-    if (!isFile) emit({ type: "message", level: "warning", text: `not merging ${record}: it isn't a regular file` });
-    const merged = mergePackageList(read(plan.image.packageList) ?? "", isFile ? readFileSync(record, "utf8") : "");
-    for (const name of merged.rejected) emit({ type: "message", level: "warning", text: `not added to Package List, not an apt package name: ${JSON.stringify(name)}` });
-    if (merged.added.length) {
-      writeFileSync(at(plan.image.packageList), merged.list);
-      emit({ type: "message", level: "info", text: `added to Package List: ${merged.added.join(" ")}` });
-    }
-  });
-  reportHooks();
-
-  let pr: string | undefined;
+  // The Claim Gate and the claim, on the host before anything slow, so the caller knows the claim
+  // before an image build or install hook can fail. The gate refuses unless a human approved the
+  // issue (ready-for-agent) and nobody has claimed it (no assignee); any gh failure refuses too.
+  // ponytail: a gh failure partway through the edit (unverified whether gh makes one API call or
+  // several) would leave a partial claim reported as refused; check the issue after a failed edit if it bites.
   try {
-    const newest = newestPr(repo, branch, ghEnv);
-    if (newest?.state === "OPEN") pr = newest.url;
+    const gh = (...ghArgs: string[]) => execFileSync("gh", ghArgs, { encoding: "utf8", stdio: "pipe", env: ghEnv });
+    gh("issue", "view", issue, "--repo", repo, "--json", "labels,assignees", "--jq", plan.run.claimGate);
+    gh("label", "create", "agent:working", "--repo", repo, "--color", "FBCA04", "--description", "An agent is working on this issue", "--force");
+    gh("issue", "edit", issue, "--repo", repo, "--add-assignee", "@me", "--add-label", "agent:working", "--remove-label", "ready-for-agent");
   } catch (error) {
-    emit({ type: "message", level: "warning", text: `can't look up the PR for ${branch}: ${(error as Error).message.trim()}` });
+    const { stderr, message } = error as { stderr?: string; message: string };
+    emit({ type: "claim", issue, claimed: false, reason: (stderr || message).trim() });
+    throw new StopError("claim refused");
   }
-  // The agent marks itself blocked with ready-for-human. A failed lookup counts as not blocked: the
-  // hand-back below leaves an issue without agent:working alone anyway.
-  let blocked = false;
-  if (!pr) {
-    try {
-      const json = execFileSync("gh", ["issue", "view", issue, "--repo", repo, "--json", "labels"], { encoding: "utf8", stdio: "pipe", env: ghEnv });
-      blocked = (JSON.parse(json) as { labels: { name: string }[] }).labels.some((l) => l.name === "ready-for-human");
-    } catch (error) {
-      emit({ type: "message", level: "warning", text: `can't look up #${issue}'s labels: ${(error as Error).message.trim()}` });
+  emit({ type: "claim", issue, claimed: true });
+
+  try {
+    return await claimed();
+  } catch (error) {
+    // Past the claim, any failure hands the issue back, so it's never left claimed by a dead run.
+    throw new StopError(handBack(runFailure(error), { clone, repo, issue, branch, env: ghEnv }));
+  }
+
+  async function claimed(): Promise<ResultEvent> {
+    if (plan.base.devcontainer) {
+      // devcontainer build sees origin/HEAD, not the clone's working tree. A checkout, not git
+      // archive, so export-ignored files are there too; a throwaway index leaves the clone's alone.
+      // ponytail: skips submodules and LFS content; check them out properly if a devcontainer needs them
+      const { pull } = plan.base.devcontainer;
+      if (pull) build(pull, "docker", ["pull", pull], { action: "pull" });
+      const scratch = mkdtempSync(join(tmpdir(), "sandcastle-devcontainer-"));
+      const workspace = join(scratch, "workspace");
+      try {
+        mkdirSync(workspace);
+        execFileSync("git", ["-C", clone, `--work-tree=${workspace}`, "checkout", "origin/HEAD", "--", "."], {
+          stdio: "pipe",
+          // The smudge filter would fetch LFS content with the user's credentials, not the factory's.
+          env: { ...env, GIT_INDEX_FILE: join(scratch, "index"), GIT_LFS_SKIP_SMUDGE: "1" },
+        });
+        build(plan.base.devcontainer.image, devcontainer, [
+          "build", "--workspace-folder", workspace, "--config", join(workspace, plan.base.devcontainer.config),
+          "--image-name", plan.base.devcontainer.image, ...(fresh ? ["--no-cache"] : []),
+        ]);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
     }
+    build(plan.image.name, "docker", [
+      // sandcastle-base:* only exists locally, so it can't be pulled; devcontainer build --no-cache refreshed it.
+      "build", "-t", plan.image.name, ...(fresh ? [...(plan.base.devcontainer ? [] : ["--pull"]), "--no-cache"] : []),
+      "--build-arg", `AGENT_UID=${process.getuid!()}`, "--build-arg", `AGENT_GID=${process.getgid!()}`,
+      "--build-arg", `CACHE_DATE=${new Date().toISOString().slice(0, 10)}`,
+      "--build-context", `factory=${FACTORY_CONTEXT}`, "-f", "-", at(plan.image.context),
+    ], {
+      input: plan.image.dockerfile,
+      // A name that passes validation can still not exist in apt, and --fresh never touches the list.
+      hint: plan.image.packages.length ? `If the failure is in the Package List layer, edit ${at(plan.image.packageList)}` : undefined,
+    });
+
+    // The install's outcome, read once the hooks are done: at the agent's first event, or when the
+    // run ends without one. Not if the sandbox never started, since nothing was installed.
+    let installReported = false;
+    const reportInstall = () => {
+      if (installReported || !existsSync(at(plan.run.started.host))) return;
+      installReported = true;
+      if (plan.run.installCommands.length) emit({ type: "install", ok: !existsSync(at(plan.run.installFailed.host)) });
+    };
+
+    const result = await deps.run({
+      name: `${repo}#${issue}`,
+      cwd: clone,
+      // Tokens are passed explicitly: Sandcastle only forwards variables named in the Target
+      // Repo's .sandcastle/.env, and we keep that file out of Target Repos.
+      sandbox: docker({
+        imageName: plan.image.name,
+        env: { GH_TOKEN: plan.target.ghToken },
+        mounts: [{ hostPath: runDir, sandboxPath: plan.run.dir.sandbox }],
+      }),
+      agent: claudeCode("claude-opus-5-5", { env: { CLAUDE_CODE_OAUTH_TOKEN: plan.target.claudeToken } }),
+      promptFile: PROMPT,
+      // A file, so the run keeps a log; its agent events also reach the console as plain lines.
+      logging: {
+        type: "file",
+        path: join(clone, ".sandcastle/logs", `${branch.replace("/", "-")}.log`),
+        onAgentStreamEvent: (event) => {
+          reportInstall();
+          if (event.type === "text") emit({ type: "text", text: event.message });
+          else if (event.type === "toolCall") emit({ type: "toolCall", name: event.name, args: event.formattedArgs });
+        },
+      },
+      promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: plan.run.record.sandbox, INSTALL_FAILED: plan.run.installFailed.sandbox },
+      maxIterations: 1,
+      // The agent commits on this branch, pushes it and opens a PR. main is protected: PRs only.
+      // Sandcastle works in its own worktree, so the clone's working tree is never touched.
+      branchStrategy: { type: "branch", branch, baseBranch: "origin/HEAD" },
+      hooks: {
+        sandbox: {
+          // Sandbox hooks run in parallel, so each entry chains its own steps with &&.
+          onSandboxReady: [
+            // The marker first, so it's there however setup ends; setup-git lets git push over HTTPS with GH_TOKEN.
+            { command: `touch ${plan.run.started.sandbox} && gh auth setup-git` },
+            ...(plan.run.installCommands.length ? [{ command: installHook(plan.run.installCommands, plan.run.dir.sandbox), timeoutMs: 600_000 }] : []),
+          ],
+        },
+      },
+    }).catch((error) => {
+      reportInstall();
+      // Sandcastle's errors don't say whether the container came up, so the sandbox's own marker does.
+      // It may not be the image (a branch conflict, Docker down), so the hint stays an "if".
+      if (!existsSync(at(plan.run.started.host)) && !fresh) {
+        emit({ type: "message", level: "error", text: `The sandbox didn't start. If the error above is about the image, rebuild it from scratch:\n  ${freshCommand}` });
+      }
+      throw error;
+    }).finally(() => {
+      // Also after failed or blocked runs, so the next image keeps what this one was missing.
+      // The agent can replace the record with a symlink (to a host file, /dev/zero, ...): read only a regular file.
+      const isFile = lstatSync(record, { throwIfNoEntry: false })?.isFile();
+      if (!isFile) emit({ type: "message", level: "warning", text: `not merging ${record}: it isn't a regular file` });
+      const merged = mergePackageList(read(plan.image.packageList) ?? "", isFile ? readFileSync(record, "utf8") : "");
+      for (const name of merged.rejected) emit({ type: "message", level: "warning", text: `not added to Package List, not an apt package name: ${JSON.stringify(name)}` });
+      if (merged.added.length) {
+        writeFileSync(at(plan.image.packageList), merged.list);
+        emit({ type: "message", level: "info", text: `added to Package List: ${merged.added.join(" ")}` });
+      }
+    });
+    reportInstall();
+
+    let pr: string | undefined;
+    try {
+      const newest = newestPr(repo, branch, ghEnv);
+      if (newest?.state === "OPEN") pr = newest.url;
+    } catch (error) {
+      emit({ type: "message", level: "warning", text: `can't look up the PR for ${branch}: ${(error as Error).message.trim()}` });
+    }
+    // The agent marks itself blocked with ready-for-human. A failed lookup counts as not blocked: the
+    // hand-back below leaves an issue without agent:working alone anyway.
+    let blocked = false;
+    if (!pr) {
+      try {
+        const json = execFileSync("gh", ["issue", "view", issue, "--repo", repo, "--json", "labels"], { encoding: "utf8", stdio: "pipe", env: ghEnv });
+        blocked = (JSON.parse(json) as { labels: { name: string }[] }).labels.some((l) => l.name === "ready-for-human");
+      } catch (error) {
+        emit({ type: "message", level: "warning", text: `can't look up #${issue}'s labels: ${(error as Error).message.trim()}` });
+      }
+    }
+    const event = resultEvent(result, { pr, blocked });
+    if (event.outcome !== "failed") return event;
+    // Returned, so the claim succeeded: the agent stopped on its own before finishing.
+    const failure: RunFailure = { kind: "other", agent: true, reason: event.reason, dirty: Boolean(result.preservedWorktreePath) };
+    return { ...event, reason: handBack(failure, { clone, repo, issue, branch, env: ghEnv }) };
   }
-  const event = resultEvent(result, { pr, blocked });
-  if (event.outcome !== "failed") return event;
-  // Returned, so the claim hook succeeded: the agent stopped on its own before finishing.
-  const failure: RunFailure = { kind: "other", agent: true, reason: event.reason, dirty: Boolean(result.preservedWorktreePath) };
-  return { ...event, reason: handBack(failure, { clone, repo, issue, branch, env: ghEnv }) };
 }

@@ -41,5 +41,5 @@ Everything one run needs, worked out up front from the command line, the Overrid
 _Avoid_: run config, job spec
 
 **Claim Gate**:
-The check at sandbox start that lets an agent take an issue only if a human marked it `ready-for-agent` and nobody is assigned; passing it claims the issue.
+The check on the host, before the image build, that lets an agent take an issue only if a human marked it `ready-for-agent` and nobody is assigned; passing it claims the issue.
 _Avoid_: approval check, lock

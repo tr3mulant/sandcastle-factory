@@ -24,16 +24,20 @@ if [ "$n" = "\${FAKE_FAIL_TOOL:-docker}" ] && [ "$i" -le "\${FAKE_FAIL:-0}" ]; t
 exit 0
 `;
 
-// Records each call in $FAKE_DIR/gh-calls. Prints the PRs in $FAKE_DIR/prs/<--head branch> (default none),
-// and the issue's labels from $FAKE_DIR/issue (default agent:working); saves a comment to $FAKE_DIR/comment.
-// FAKE_GH_FAIL=1 fails every call like no network; FAKE_GH_FAIL_CMD="issue edit" fails just that one.
+// Records each call in $FAKE_DIR/gh-calls. Prints the PRs in $FAKE_DIR/prs/<--head branch> (default none);
+// the issue as the Claim Gate sees it from $FAKE_DIR/gate (default ready-for-agent, unassigned), through its --jq;
+// the issue's labels from $FAKE_DIR/issue (default agent:working) otherwise. Saves a comment to $FAKE_DIR/comment.
+// FAKE_GH_FAIL=1 fails every call like no network; FAKE_GH_FAIL_CMD="issue edit" (or that in $FAKE_DIR/fail-cmd) fails just that one.
 const FAKE_GH = `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_DIR/gh-calls"
-if [ -n "\${FAKE_GH_FAIL:-}" ] || [ "$1 $2" = "\${FAKE_GH_FAIL_CMD:-}" ]; then echo "fake gh failed" >&2; exit 1; fi
+if [ -n "\${FAKE_GH_FAIL:-}" ] || [ "$1 $2" = "\${FAKE_GH_FAIL_CMD:-$(cat "$FAKE_DIR/fail-cmd" 2>/dev/null)}" ]; then echo "fake gh failed" >&2; exit 1; fi
+prev=; jq=; for a; do if [ "$prev" = --jq ]; then jq=$a; fi; prev=$a; done
 case "$1 $2" in
-  "issue view") cat "$FAKE_DIR/issue" 2>/dev/null || echo '{"labels":[{"name":"agent:working"}]}'; exit 0;;
+  "issue view")
+    if [ -n "$jq" ]; then { cat "$FAKE_DIR/gate" 2>/dev/null || echo '{"labels":[{"name":"ready-for-agent"}],"assignees":[]}'; } | jq -r "$jq"; exit; fi
+    cat "$FAKE_DIR/issue" 2>/dev/null || echo '{"labels":[{"name":"agent:working"}]}'; exit 0;;
   "issue comment") cat > "$FAKE_DIR/comment"; exit 0;;
-  "issue edit") exit 0;;
+  "issue edit"|"label create") exit 0;;
 esac
 prev=; for a; do if [ "$prev" = --head ]; then head=$a; fi; prev=$a; done
 cat "$FAKE_DIR/prs/$head" 2>/dev/null || echo "[]"
@@ -179,7 +183,9 @@ async function failedBuild(s: ReturnType<typeof setup>, ...args: string[]) {
 test("B2: a build that fails twice shows its last 100 lines, its log and the --fresh command", async () => {
   const s = setup({ "composer.json": composerJson }, { env: { FAKE_LINES: "200", FAKE_FAIL: "2" } });
   const { stop, error } = await failedBuild(s);
-  assert.equal(stop, "image build failed twice for sandcastle:acme__widget-api");
+  // Past the claim, so the issue is handed back; the comment carries the build's reason.
+  assert.equal(stop, "run failed after claiming. #7 handed back; no unpushed commits on agent/issue-7. Rerun: npm run work -- acme/widget-api 7");
+  assert.match(s.faked("comment"), /image build failed twice for sandcastle:acme__widget-api/);
   assert.ok(error.startsWith(`${tail100}\n`), error.slice(0, 300));
   const log = join(s.clone, ".sandcastle/logs/build-sandcastle-acme__widget-api.log");
   assert.ok(error.includes(log), error);
@@ -270,13 +276,7 @@ test("P2: no --fresh hint when the sandbox started and the run failed later", as
 test("P2: the sandbox marks itself started, in the folder the host checks", async () => {
   const s = setup({ "composer.json": composerJson });
   await s.work();
-  assert.match(hookCommands(s.runs[0]), /^touch \/home\/agent\/\.factory-run\/sandbox-started && gh issue view 7 /m);
-});
-
-test("the claim hook marks the issue claimed right after claiming it, before setting up git", async () => {
-  const s = setup({ "composer.json": composerJson });
-  await s.work();
-  assert.match(hookCommands(s.runs[0]), /gh issue edit 7 [^\n]* && touch \/home\/agent\/\.factory-run\/issue-claimed && gh auth setup-git$/m);
+  assert.match(hookCommands(s.runs[0]), /^touch \/home\/agent\/\.factory-run\/sandbox-started && gh auth setup-git$/m);
 });
 
 test("P3: --fresh pulls an image-only devcontainer's image before building it", async () => {
@@ -362,7 +362,7 @@ test("a finished agent/* branch checked out in a worktree is kept, silently", as
 });
 
 test("a failed PR lookup warns and the run carries on", async () => {
-  const s = await withBranches({ "agent/issue-1": [{ number: 11, state: "MERGED" }] }, { FAKE_GH_FAIL: "1" });
+  const s = await withBranches({ "agent/issue-1": [{ number: 11, state: "MERGED" }] }, { FAKE_GH_FAIL_CMD: "pr list" });
   const out = await logged(() => s.work());
   assert.equal(s.runs.length, 2);
   assert.ok(s.branches().includes("agent/issue-1"));
@@ -395,19 +395,23 @@ test("a finished agent/* branch with commits its PR never got is kept", async ()
 
 const LIMIT = "claude-code exited with code 1:\nYou've hit your 5-hour limit · resets 7am (UTC)";
 
-type Failed = { message?: string; tag?: string; commits?: number; issue?: object; prs?: object[]; fields?: object; breakClone?: boolean; env?: Record<string, string> };
+type Failed = { message?: string; tag?: string; commits?: number; issue?: object; prs?: object[]; fields?: object; breakClone?: boolean; ghFail?: string };
 
 // A claimed run whose agent makes `commits` commits on agent/issue-7 (unpushed) and then fails with `tag`.
-// `prs`: the branch's PRs; `breakClone`: the clone is gone by the hand-back, so git can't count.
-// Returns the StopError message, the console.error lines, the gh calls and the comment posted.
-async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, issue, prs, fields, breakClone, env }: Failed = {}) {
-  const s = setup({ "composer.json": composerJson }, { env });
-  if (issue) writeFileSync(join(s.fake, "issue"), JSON.stringify(issue));
+// `prs`: the branch's PRs; `breakClone`: the clone is gone by the hand-back, so git can't count;
+// `issue`: the issue as the agent left it; `ghFail`: the gh command that fails after the claim.
+// Returns the StopError message, the console.error lines, the gh calls after the claim and the comment posted.
+async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, issue, prs, fields, breakClone, ghFail }: Failed = {}) {
+  const s = setup({ "composer.json": composerJson });
+  let claimCalls = 0;
   if (prs) {
     mkdirSync(join(s.fake, "prs/agent"), { recursive: true });
     writeFileSync(join(s.fake, "prs/agent/issue-7"), JSON.stringify(prs.map((pr) => ({ headRepositoryOwner: { login: "acme" }, ...pr }))));
   }
   s.deps.run = (async () => {
+    claimCalls = s.faked("gh-calls").trim().split("\n").length;
+    if (issue) writeFileSync(join(s.fake, "issue"), JSON.stringify(issue));
+    if (ghFail) writeFileSync(join(s.fake, "fail-cmd"), ghFail);
     // What Sandcastle's branch strategy and the agent leave behind in the host clone.
     execFileSync("git", ["-C", s.clone, "branch", "agent/issue-7", "origin/HEAD"]);
     for (let i = 0; i < commits; i++) {
@@ -415,7 +419,6 @@ async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, iss
       execFileSync("git", ["-C", s.clone, "branch", "-f", "agent/issue-7", tip]);
     }
     writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
-    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/issue-claimed"), "");
     if (breakClone) rmSync(join(s.clone, ".git"), { recursive: true });
     throw fiberFailure(tag, message, fields);
   }) as unknown as Deps["run"];
@@ -424,7 +427,7 @@ async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, iss
     assert.ok(e instanceof StopError, e.stack);
     stop = e.message;
   }));
-  const ghCalls = existsSync(join(s.fake, "gh-calls")) ? s.faked("gh-calls").trim().split("\n") : [];
+  const ghCalls = s.faked("gh-calls").trim().split("\n").slice(claimCalls);
   const comment = existsSync(join(s.fake, "comment")) ? s.faked("comment") : undefined;
   return { stop, error: out.error.join("\n"), ghCalls, comment };
 }
@@ -460,40 +463,59 @@ test("an issue the agent already moved to ready-for-human keeps its labels and a
 });
 
 test("a failed hand-back still shows the agent's failure and says to reset the issue by hand", async () => {
-  const r = await runFailed({ env: { FAKE_GH_FAIL_CMD: "issue edit" } });
+  const r = await runFailed({ ghFail: "issue edit" });
   assert.match(r.stop, /^usage limit hit, resets 7am \(UTC\)\. Handing #7 back failed: .*fake gh failed/s);
   assert.match(r.stop, /Reset it by hand: unassign it, remove agent:working, add ready-for-agent\. Rerun after reset: npm run work -- acme\/widget-api 7$/);
 });
 
-test("an agent failure without the claimed marker is rethrown and never touches the issue", async () => {
-  const s = setup({ "composer.json": composerJson });
-  s.deps.run = (async () => {
-    throw fiberFailure("AgentError", "agent failed");
-  }) as unknown as Deps["run"];
-  await logged(() => assert.rejects(s.work(), (e: Error) => !(e instanceof StopError) && /agent failed/.test(e.message)));
-  const calls = existsSync(join(s.fake, "gh-calls")) ? s.faked("gh-calls") : "";
-  assert.doesNotMatch(calls, /^issue /m);
+// A run the Claim Gate stops: its StopError message, console lines, gh calls and whether anything was built or run.
+async function refused(gate: object | undefined, env: Record<string, string> = {}) {
+  const s = setup({ "composer.json": composerJson }, { env });
+  if (gate) writeFileSync(join(s.fake, "gate"), JSON.stringify(gate));
+  let stop = "";
+  const out = await logged(() => s.work().then(() => assert.fail("work() should stop"), (e: Error) => {
+    assert.ok(e instanceof StopError, e.stack);
+    stop = e.message;
+  }));
+  return { stop, out, ghCalls: s.faked("gh-calls").trim().split("\n"), built: existsSync(join(s.fake, "calls")), ran: s.runs.length > 0 };
+}
+
+test("a gate refusal prints why, stops with claim refused, and builds nothing", async () => {
+  const r = await refused({ labels: [{ name: "ready-for-agent" }], assignees: [{ login: "someone" }] });
+  assert.equal(r.stop, "claim refused");
+  assert.ok(r.out.log.some((l) => /^#7 not claimed: .*#7 is not labeled ready-for-agent, or is already assigned/.test(l)), r.out.log.join("\n"));
+  assert.ok(!r.ghCalls.some((c) => c.startsWith("issue edit")), r.ghCalls.join("\n"));
+  assert.equal(r.built, false);
+  assert.equal(r.ran, false);
 });
 
-test("a failure before the claim never touches the issue", async () => {
+test("a gh failure in the gate or the claim is a refusal with gh's error", async () => {
+  for (const cmd of ["issue view", "label create", "issue edit"]) {
+    const r = await refused(undefined, { FAKE_GH_FAIL_CMD: cmd });
+    assert.equal(r.stop, "claim refused", cmd);
+    assert.ok(r.out.log.includes("#7 not claimed: fake gh failed"), `${cmd}: ${r.out.log.join("\n")}`);
+    assert.equal(r.built, false, cmd);
+  }
+});
+
+test("a sandbox that never starts after the claim hands the issue back", async () => {
   const s = setup({ "composer.json": composerJson });
   s.deps.run = (async () => {
-    throw fiberFailure("ExecError", "gate refused");
+    throw fiberFailure("DockerError", "docker daemon not running");
   }) as unknown as Deps["run"];
-  await logged(() => assert.rejects(s.work(), /gate refused/));
-  const calls = existsSync(join(s.fake, "gh-calls")) ? s.faked("gh-calls") : "";
-  assert.doesNotMatch(calls, /^issue /m);
+  await logged(() => assert.rejects(s.work(), (e: Error) => e instanceof StopError && /^run failed after claiming\. #7 handed back;/.test(e.message)));
+  assert.match(s.faked("comment"), /docker daemon not running/);
 });
 
 test("a failed comment after a hand-back says the hand-back worked", async () => {
-  const r = await runFailed({ env: { FAKE_GH_FAIL_CMD: "issue comment" } });
+  const r = await runFailed({ ghFail: "issue comment" });
   assert.match(r.stop, /^usage limit hit, resets 7am \(UTC\)\. #7 handed back, but commenting on it failed: .*fake gh failed/s);
   assert.doesNotMatch(r.stop, /Reset it by hand/);
   assert.match(r.stop, /You've hit your 5-hour limit/);
 });
 
 test("a failed comment on an issue that wasn't handed back doesn't claim it was", async () => {
-  const r = await runFailed({ issue: { labels: [{ name: "ready-for-human" }] }, env: { FAKE_GH_FAIL_CMD: "issue comment" } });
+  const r = await runFailed({ issue: { labels: [{ name: "ready-for-human" }] }, ghFail: "issue comment" });
   assert.match(r.stop, /#7 left as is \(no agent:working label\), but commenting on it failed/);
 });
 
@@ -551,7 +573,6 @@ test("a run prints its build, claim and install, then relays the agent's tool ca
   const s = setup({ "package.json": "{}", "package-lock.json": "{}" });
   s.deps.run = (async (options: RunOptions) => {
     writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
-    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/issue-claimed"), "");
     writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/install-failed"), "npm ci exited with status 1\n");
     assert.equal(options.logging?.type, "file");
     const send = options.logging.type === "file" ? options.logging.onAgentStreamEvent! : () => {};
@@ -562,9 +583,9 @@ test("a run prints its build, claim and install, then relays the agent's tool ca
   }) as unknown as Deps["run"];
   const out = await logged(() => s.work());
   assert.deepEqual(out.log.filter((l) => !l.startsWith("detected")), [
+    "claimed #7",
     "building image sandcastle:acme__widget-api (a first build can take a few minutes)",
     "image ready: sandcastle:acme__widget-api",
-    "claimed #7",
     "install failed, handed to the agent",
     "▸ Bash: npm test",
   ]);
@@ -586,33 +607,24 @@ test("a returned run's result names its open PR", async () => {
   assert.deepEqual(result, { type: "result", outcome: "pr_opened", branch: "agent/issue-7", commits: 0, pr: "https://github.com/acme/widget-api/pull/9" });
 });
 
-test("a gate refusal prints why the issue wasn't claimed", async () => {
-  const s = setup({ "composer.json": composerJson });
-  s.deps.run = (async () => {
-    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
-    throw new Error("onSandboxReady failed: #7 is not labeled ready-for-agent, or is already assigned");
-  }) as unknown as Deps["run"];
-  const out = await logged(() => assert.rejects(s.work(), (e: Error) => e instanceof StopError && e.message === "#7 not claimed"));
-  assert.ok(out.log.includes("#7 not claimed: onSandboxReady failed: #7 is not labeled ready-for-agent, or is already assigned"), out.log.join("\n"));
-});
-
 // A claimed run that returns without throwing, with `signal` (default none): its result and the gh calls and comment.
 async function runReturned({ signal, issue, prs }: { signal?: string; issue?: object; prs?: object[] } = {}) {
   const s = setup({ "composer.json": composerJson });
-  if (issue) writeFileSync(join(s.fake, "issue"), JSON.stringify(issue));
+  let claimCalls = 0;
   if (prs) {
     mkdirSync(join(s.fake, "prs/agent"), { recursive: true });
     writeFileSync(join(s.fake, "prs/agent/issue-7"), JSON.stringify(prs.map((pr) => ({ headRepositoryOwner: { login: "acme" }, ...pr }))));
   }
   s.deps.run = (async () => {
+    claimCalls = s.faked("gh-calls").trim().split("\n").length;
+    if (issue) writeFileSync(join(s.fake, "issue"), JSON.stringify(issue));
     execFileSync("git", ["-C", s.clone, "branch", "agent/issue-7", "origin/HEAD"]);
     writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
-    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/issue-claimed"), "");
     return { branch: "agent/issue-7", commits: [], logFilePath: "/host/l.log", ...(signal ? { completionSignal: signal } : {}) };
   }) as unknown as Deps["run"];
   let result;
   await logged(async () => (result = await s.work()));
-  const ghCalls = existsSync(join(s.fake, "gh-calls")) ? s.faked("gh-calls").trim().split("\n") : [];
+  const ghCalls = s.faked("gh-calls").trim().split("\n").slice(claimCalls);
   const comment = existsSync(join(s.fake, "comment")) ? s.faked("comment") : undefined;
   return { result: result!, ghCalls, comment };
 }
@@ -657,9 +669,36 @@ test("a run that signals completion with no PR and no ready-for-human failed, an
 });
 
 test("a failed label lookup warns and the run counts as not blocked", async () => {
-  const s = setup({ "composer.json": composerJson }, { env: { FAKE_GH_FAIL_CMD: "issue view" } });
+  const s = setup({ "composer.json": composerJson });
+  // Only after the claim: the Claim Gate's own issue view must pass.
+  s.deps.run = (async () => {
+    writeFileSync(join(s.fake, "fail-cmd"), "issue view");
+    return RETURNED;
+  }) as unknown as Deps["run"];
   let result;
   const out = await logged(async () => (result = await s.work()));
   assert.equal(result!.outcome, "failed");
   assert.ok(out.error.some((l) => l.startsWith("warning: can't look up #7's labels: ")), out.error.join("\n"));
+});
+
+test("the Claim Gate and the claim run on the host before the image build, then the claim is printed", async () => {
+  const s = setup({ "composer.json": composerJson });
+  let ghAtRun: string[] = [];
+  s.deps.run = (async (options: RunOptions) => {
+    s.runs.push(options);
+    ghAtRun = s.faked("gh-calls").trim().split("\n");
+    return RETURNED;
+  }) as unknown as Deps["run"];
+  const out = await logged(() => s.work());
+  assert.deepEqual(ghAtRun.filter((c) => !c.startsWith("pr list")), [
+    "issue view 7 --repo acme/widget-api --json labels,assignees --jq " + ghAtRun.find((c) => c.startsWith("issue view"))!.split(" --jq ")[1],
+    "label create agent:working --repo acme/widget-api --color FBCA04 --description An agent is working on this issue --force",
+    "issue edit 7 --repo acme/widget-api --add-assignee @me --add-label agent:working --remove-label ready-for-agent",
+  ]);
+  const lines = out.log.filter((l) => !l.startsWith("detected") && !l.startsWith("using"));
+  assert.deepEqual(lines.slice(0, 2), ["claimed #7", "building image sandcastle:acme__widget-api (a first build can take a few minutes)"]);
+  // Only git's credential setup stays in the sandbox: no gate, claim or marker there.
+  const hooks = hookCommands(s.runs[0]);
+  assert.match(hooks, /gh auth setup-git/);
+  assert.doesNotMatch(hooks, /gh issue|issue-claimed/);
 });
