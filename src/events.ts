@@ -29,7 +29,18 @@ export type RunEvent =
   | { type: "toolCall"; name: string; args: string }
   | { type: "result"; outcome: "pr_opened"; branch: string; commits: number; pr: string; log?: string }
   | { type: "result"; outcome: "blocked"; branch: string; commits: number; log?: string }
-  | { type: "result"; outcome: "failed"; reason: string; log?: string };
+  | {
+      type: "result";
+      outcome: "failed";
+      reason: string;
+      log?: string;
+
+      /** --events only: when Claude's usage limit resets, as Claude says it. */
+      resets?: string;
+
+      /** --events only: the unpushed commits and uncommitted changes the run left, as one line. */
+      kept?: string;
+    };
 
 /** The last event of every run. */
 export type ResultEvent = Extract<RunEvent, { type: "result" }>;

@@ -23,6 +23,9 @@ export type Deps = {
 
   /** The factory checkout, holding .repos/, .overrides/, src/ and node_modules/. */
   root?: string;
+
+  /** --events mode: tidepool's daemon is the only one that releases the issue, so never hand back. */
+  events?: boolean;
 };
 
 /**
@@ -94,6 +97,28 @@ function pruneBranches(clone: string, repo: string, env: Record<string, string |
   }
 }
 
+/** The work a failed run leaves on the host: the agent's unpushed commits and Sandcastle's kept worktree. */
+function keptWork(clone: string, branch: string, dirty: boolean) {
+  // The agent's commits no origin ref has: Sandcastle leaves them on the clone's branch. No branch counts 0.
+  let count: number | undefined;
+  try {
+    count = Number(execFileSync("git", ["-C", clone, "rev-list", "--count", "--ignore-missing", `refs/heads/${branch}`, "--not", "--remotes=origin"], { encoding: "utf8", stdio: "pipe" }));
+  } catch {
+    // Unknown, said so in the line; the caller's hand-back or result matters more.
+  }
+  const kept = [
+    count === undefined ? `unknown number of unpushed commits on ${branch}` : `${count || "no"} unpushed commit${count === 1 ? "" : "s"} on ${branch}`,
+    ...(dirty ? ["uncommitted changes kept in Sandcastle's worktree"] : []),
+  ].join(", ");
+  return { count, kept, any: count !== 0 || dirty };
+}
+
+/** What tidepool's daemon needs from a failed run for its release comment: the usage limit reset, and any kept work. */
+function forDaemon(failure: RunFailure, clone: string, branch: string) {
+  const { kept, any } = keptWork(clone, branch, failure.dirty);
+  return { ...(failure.kind === "usage-limit" ? { resets: failure.resets } : {}), ...(any ? { kept } : {}) };
+}
+
 /**
  * After the run failed or stopped unfinished past the claim: hands the issue back to the Claim
  * Gate and comments why on it. Leaves the issue alone if its PR is open or it lost agent:working
@@ -107,17 +132,7 @@ function handBack(failure: RunFailure, { clone, repo, issue, branch, env }: { cl
   const rerun = `Rerun${resets ? " after reset" : ""}: npm run work -- ${repo} ${issue}`;
   const gh = (args: string[], input?: string) => execFileSync("gh", args, { encoding: "utf8", stdio: "pipe", env, input });
 
-  // The agent's commits no origin ref has: Sandcastle leaves them on the clone's branch. No branch counts 0.
-  let count: number | undefined;
-  try {
-    count = Number(execFileSync("git", ["-C", clone, "rev-list", "--count", "--ignore-missing", `refs/heads/${branch}`, "--not", "--remotes=origin"], { encoding: "utf8", stdio: "pipe" }));
-  } catch {
-    // Unknown, said so below; the hand-back matters more.
-  }
-  const kept = [
-    count === undefined ? `unknown number of unpushed commits on ${branch}` : `${count || "no"} unpushed commit${count === 1 ? "" : "s"} on ${branch}`,
-    ...(failure.dirty ? ["uncommitted changes kept in Sandcastle's worktree"] : []),
-  ].join(", ");
+  const { count, kept } = keptWork(clone, branch, failure.dirty);
 
   let status: string;
   let next: string;
@@ -261,8 +276,11 @@ export async function work(args: readonly string[], env: Record<string, string |
   try {
     return await claimed();
   } catch (error) {
-    // Past the claim, any failure hands the issue back, so it's never left claimed by a dead run.
-    throw new StopError(handBack(runFailure(error), { clone, repo, issue, branch, env: ghEnv }));
+    // Past the claim, any failure hands the issue back, so it's never left claimed by a dead run;
+    // in --events mode the daemon does, from this result.
+    const failure = runFailure(error);
+    if (deps.events) return { type: "result", outcome: "failed", reason: failure.reason, ...forDaemon(failure, clone, branch) };
+    throw new StopError(handBack(failure, { clone, repo, issue, branch, env: ghEnv }));
   }
 
   async function claimed(): Promise<ResultEvent> {
@@ -391,6 +409,7 @@ export async function work(args: readonly string[], env: Record<string, string |
     if (event.outcome !== "failed") return event;
     // Returned, so the claim succeeded: the agent stopped on its own before finishing.
     const failure: RunFailure = { kind: "other", agent: true, reason: event.reason, dirty: Boolean(result.preservedWorktreePath) };
+    if (deps.events) return { ...event, ...forDaemon(failure, clone, branch) };
     return { ...event, reason: handBack(failure, { clone, repo, issue, branch, env: ghEnv }) };
   }
 }

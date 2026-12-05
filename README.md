@@ -68,7 +68,7 @@ To refresh the image, add `--fresh`. It's the only refresh: it builds with `--pu
 npm run work -- <owner>/<repo> <issue-number> --fresh
 ```
 
-For tidepool, add `--events`: stdout then carries only the run's events, one JSON object per line (`{type, ts, …}`), and everything else (git, warnings, Sandcastle's own lines) goes to stderr. The last line is `result`, whose `outcome` is `pr_opened` (an open PR from `agent/issue-<n>`), `blocked` (the issue is labelled `ready-for-human`) or `failed` (with a `reason`; the exit code is then non-zero).
+For tidepool, add `--events`: stdout then carries only the run's events, one JSON object per line (`{type, ts, …}`), and everything else (git, warnings, Sandcastle's own lines) goes to stderr. The last line is `result`, whose `outcome` is `pr_opened` (an open PR from `agent/issue-<n>`), `blocked` (the issue is labelled `ready-for-human`) or `failed` (with a `reason`; the exit code is then non-zero). In this mode the factory never hands the issue back: tidepool releases it. A `failed` result past the claim adds `resets` (Claude's usage-limit reset, as Claude says it) and `kept` (the unpushed commits and uncommitted changes left behind) when there are any.
 
 What happens in the sandbox:
 

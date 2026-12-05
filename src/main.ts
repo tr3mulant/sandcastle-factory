@@ -5,9 +5,10 @@ import { StopError, work } from "./work.ts";
 
 const args = process.argv.slice(2);
 // --events: the run's events as JSON lines on stdout, for tidepool; everything else on stderr.
-if (args.includes("--events")) jsonEvents();
+const events = args.includes("--events");
+if (events) jsonEvents();
 
-const result = await work(args.filter((a) => a !== "--events"), process.env, { run }).catch((error): ResultEvent => {
+const result = await work(args.filter((a) => a !== "--events"), process.env, { run, events }).catch((error): ResultEvent => {
   // Every run ends with exactly one result event, whatever happened.
   if (error instanceof StopError) return { type: "result", outcome: "failed", reason: error.message };
   // Unexpected: the whole error for the dev, then its trimmed reason as the result.

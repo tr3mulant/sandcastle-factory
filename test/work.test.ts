@@ -6,6 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RunOptions } from "@ai-hero/sandcastle";
+import type { ResultEvent } from "../src/events.ts";
 import { CREDENTIALS, type Deps, StopError, work } from "../src/work.ts";
 import { fiberFailure } from "./fiber-failure.ts";
 
@@ -395,14 +396,16 @@ test("a finished agent/* branch with commits its PR never got is kept", async ()
 
 const LIMIT = "claude-code exited with code 1:\nYou've hit your 5-hour limit · resets 7am (UTC)";
 
-type Failed = { message?: string; tag?: string; commits?: number; issue?: object; prs?: object[]; fields?: object; breakClone?: boolean; ghFail?: string };
+type Failed = { message?: string; tag?: string; commits?: number; issue?: object; prs?: object[]; fields?: object; breakClone?: boolean; ghFail?: string; events?: boolean };
 
 // A claimed run whose agent makes `commits` commits on agent/issue-7 (unpushed) and then fails with `tag`.
 // `prs`: the branch's PRs; `breakClone`: the clone is gone by the hand-back, so git can't count;
 // `issue`: the issue as the agent left it; `ghFail`: the gh command that fails after the claim.
-// Returns the StopError message, the console.error lines, the gh calls after the claim and the comment posted.
-async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, issue, prs, fields, breakClone, ghFail }: Failed = {}) {
+// `events`: --events mode, where work() returns the failed result instead of stopping.
+// Returns the StopError message or the result, the console.error lines, the gh calls after the claim and the comment posted.
+async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, issue, prs, fields, breakClone, ghFail, events }: Failed = {}) {
   const s = setup({ "composer.json": composerJson });
+  s.deps.events = events;
   let claimCalls = 0;
   if (prs) {
     mkdirSync(join(s.fake, "prs/agent"), { recursive: true });
@@ -423,13 +426,17 @@ async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, iss
     throw fiberFailure(tag, message, fields);
   }) as unknown as Deps["run"];
   let stop = "";
-  const out = await logged(() => s.work().then(() => assert.fail("work() should stop"), (e: Error) => {
+  let result: ResultEvent | undefined;
+  const out = await logged(() => s.work().then((r) => {
+    assert.ok(events, "work() should stop");
+    result = r;
+  }, (e: Error) => {
     assert.ok(e instanceof StopError, e.stack);
     stop = e.message;
   }));
   const ghCalls = s.faked("gh-calls").trim().split("\n").slice(claimCalls);
   const comment = existsSync(join(s.fake, "comment")) ? s.faked("comment") : undefined;
-  return { stop, error: out.error.join("\n"), ghCalls, comment };
+  return { stop, result, error: out.error.join("\n"), ghCalls, comment };
 }
 
 test("a usage limit hands the issue back, comments, and stops with a short message", async () => {
@@ -608,8 +615,9 @@ test("a returned run's result names its open PR", async () => {
 });
 
 // A claimed run that returns without throwing, with `signal` (default none): its result and the gh calls and comment.
-async function runReturned({ signal, issue, prs }: { signal?: string; issue?: object; prs?: object[] } = {}) {
+async function runReturned({ signal, issue, prs, events }: { signal?: string; issue?: object; prs?: object[]; events?: boolean } = {}) {
   const s = setup({ "composer.json": composerJson });
+  s.deps.events = events;
   let claimCalls = 0;
   if (prs) {
     mkdirSync(join(s.fake, "prs/agent"), { recursive: true });
@@ -701,4 +709,35 @@ test("the Claim Gate and the claim run on the host before the image build, then 
   const hooks = hookCommands(s.runs[0]);
   assert.match(hooks, /gh auth setup-git/);
   assert.doesNotMatch(hooks, /gh issue|issue-claimed/);
+});
+
+// --events: tidepool's daemon is the only one that releases the issue, so the factory never hands back.
+test("--events: a usage limit leaves the issue alone, and the failed result carries resets and the kept work", async () => {
+  const r = await runFailed({ commits: 1, events: true });
+  assert.deepEqual(r.ghCalls.filter((c) => !c.startsWith("pr list") && !c.startsWith("issue view")), []);
+  assert.equal(r.comment, undefined);
+  assert.deepEqual(r.result, {
+    type: "result", outcome: "failed",
+    reason: "claude-code exited with code 1:\nYou've hit your 5-hour limit · resets 7am (UTC)",
+    resets: "7am (UTC)",
+    kept: "1 unpushed commit on agent/issue-7",
+  });
+});
+
+test("--events: a failure with nothing kept and no usage limit has neither resets nor kept", async () => {
+  const r = await runFailed({ tag: "HookTimeoutError", message: "Hook timed out after 600000ms", events: true });
+  assert.deepEqual(r.result, { type: "result", outcome: "failed", reason: "Hook timed out after 600000ms" });
+  assert.equal(r.comment, undefined);
+});
+
+test("--events: uncommitted changes Sandcastle kept are the kept work", async () => {
+  const r = await runFailed({ message: "boom", fields: { preservedWorktreePath: "/host/worktree" }, events: true });
+  assert.equal(r.result?.outcome === "failed" && r.result.kept, "no unpushed commits on agent/issue-7, uncommitted changes kept in Sandcastle's worktree");
+});
+
+test("--events: a run that stops without finishing leaves the issue alone, and its reason is the plain failure", async () => {
+  const r = await runReturned({ events: true });
+  assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue ") && !c.startsWith("issue view")), []);
+  assert.equal(r.comment, undefined);
+  assert.deepEqual(r.result, { type: "result", outcome: "failed", log: "/host/l.log", reason: "the agent stopped without finishing (0 commits on agent/issue-7)" });
 });
