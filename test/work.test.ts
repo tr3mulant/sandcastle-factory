@@ -2,11 +2,12 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RunOptions } from "@ai-hero/sandcastle";
-import { CREDENTIALS, type Deps, work } from "../src/work.ts";
+import { CREDENTIALS, type Deps, StopError, work } from "../src/work.ts";
+import { fiberFailure } from "./fiber-failure.ts";
 
 // Records each call's arguments, stdin, build context and --config check under $FAKE_DIR.
 // FAKE_LINES=N prints N lines; FAKE_FAIL=N makes the first N calls of FAKE_FAIL_TOOL (default docker) fail.
@@ -23,9 +24,17 @@ if [ "$n" = "\${FAKE_FAIL_TOOL:-docker}" ] && [ "$i" -le "\${FAKE_FAIL:-0}" ]; t
 exit 0
 `;
 
-// Prints the PRs in $FAKE_DIR/prs/<--head branch> (default none); FAKE_GH_FAIL=1 fails like no network.
+// Records each call in $FAKE_DIR/gh-calls. Prints the PRs in $FAKE_DIR/prs/<--head branch> (default none),
+// and the issue's labels from $FAKE_DIR/issue (default agent:working); saves a comment to $FAKE_DIR/comment.
+// FAKE_GH_FAIL=1 fails every call like no network; FAKE_GH_FAIL_CMD="issue edit" fails just that one.
 const FAKE_GH = `#!/bin/sh
-if [ -n "\${FAKE_GH_FAIL:-}" ]; then echo "fake gh failed" >&2; exit 1; fi
+printf '%s\\n' "$*" >> "$FAKE_DIR/gh-calls"
+if [ -n "\${FAKE_GH_FAIL:-}" ] || [ "$1 $2" = "\${FAKE_GH_FAIL_CMD:-}" ]; then echo "fake gh failed" >&2; exit 1; fi
+case "$1 $2" in
+  "issue view") cat "$FAKE_DIR/issue" 2>/dev/null || echo '{"labels":[{"name":"agent:working"}]}'; exit 0;;
+  "issue comment") cat > "$FAKE_DIR/comment"; exit 0;;
+  "issue edit") exit 0;;
+esac
 prev=; for a; do if [ "$prev" = --head ]; then head=$a; fi; prev=$a; done
 cat "$FAKE_DIR/prs/$head" 2>/dev/null || echo "[]"
 `;
@@ -361,4 +370,122 @@ test("a finished agent/* branch with commits its PR never got is kept", async ()
   const out = await logged(() => s.work());
   assert.ok(s.branches().includes("agent/issue-1"));
   assert.deepEqual([...out.log, ...out.error].filter((l) => l.includes("agent/issue-1")), []);
+});
+
+const LIMIT = "claude-code exited with code 1:\nYou've hit your 5-hour limit · resets 7am (UTC)";
+
+type Failed = { message?: string; tag?: string; commits?: number; issue?: object; prs?: object[]; fields?: object; breakClone?: boolean; env?: Record<string, string> };
+
+// A run whose agent makes `commits` commits on agent/issue-7 (unpushed) and then fails with `tag`.
+// `prs`: the branch's PRs; `breakClone`: the clone is gone by the hand-back, so git can't count.
+// Returns the StopError message, the console.error lines, the gh calls and the comment posted.
+async function agentFailed({ message = LIMIT, tag = "AgentError", commits = 0, issue, prs, fields, breakClone, env }: Failed = {}) {
+  const s = setup({ "composer.json": composerJson }, { env });
+  if (issue) writeFileSync(join(s.fake, "issue"), JSON.stringify(issue));
+  if (prs) {
+    mkdirSync(join(s.fake, "prs/agent"), { recursive: true });
+    writeFileSync(join(s.fake, "prs/agent/issue-7"), JSON.stringify(prs.map((pr) => ({ headRepositoryOwner: { login: "acme" }, ...pr }))));
+  }
+  s.deps.run = (async () => {
+    // What Sandcastle's branch strategy and the agent leave behind in the host clone.
+    execFileSync("git", ["-C", s.clone, "branch", "agent/issue-7", "origin/HEAD"]);
+    for (let i = 0; i < commits; i++) {
+      const tip = execFileSync("git", ["-C", s.clone, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-p", "agent/issue-7", "-m", `work ${i}`, "agent/issue-7^{tree}"], { encoding: "utf8" }).trim();
+      execFileSync("git", ["-C", s.clone, "branch", "-f", "agent/issue-7", tip]);
+    }
+    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
+    if (breakClone) rmSync(join(s.clone, ".git"), { recursive: true });
+    throw fiberFailure(tag, message, fields);
+  }) as unknown as Deps["run"];
+  let stop = "";
+  const out = await logged(() => s.work().then(() => assert.fail("work() should stop"), (e: Error) => {
+    assert.ok(e instanceof StopError, e.stack);
+    stop = e.message;
+  }));
+  const ghCalls = existsSync(join(s.fake, "gh-calls")) ? s.faked("gh-calls").trim().split("\n") : [];
+  const comment = existsSync(join(s.fake, "comment")) ? s.faked("comment") : undefined;
+  return { stop, error: out.error.join("\n"), ghCalls, comment };
+}
+
+test("a usage limit hands the issue back, comments, and stops with a short message", async () => {
+  const r = await agentFailed({ commits: 1 });
+  assert.equal(r.stop, "usage limit hit, resets 7am (UTC). #7 handed back; 1 unpushed commit on agent/issue-7. Rerun after reset: npm run work -- acme/widget-api 7");
+  // Unassigned and ready-for-agent without agent:working is exactly what the Claim Gate lets through.
+  assert.ok(r.ghCalls.includes("issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent"), r.ghCalls.join("\n"));
+  assert.match(r.comment!, /^## Agent run failed$/m);
+  assert.match(r.comment!, /You've hit your 5-hour limit/);
+  assert.match(r.comment!, /^Usage limit resets 7am \(UTC\)\.$/m);
+  assert.match(r.comment!, /^#7 handed back; 1 unpushed commit on agent\/issue-7\. The next run continues from them\.$/m);
+  assert.match(r.comment!, /npm run work -- acme\/widget-api 7/);
+  assert.doesNotMatch(r.error, /--fresh/);
+});
+
+test("any other agent failure stops with its reason and the same hand-back, and no commits says so", async () => {
+  const r = await agentFailed({ message: "claude-code exited with code 1:\nAPI Error: 500" });
+  assert.equal(r.stop, "agent run failed. #7 handed back; no unpushed commits on agent/issue-7. Rerun: npm run work -- acme/widget-api 7");
+  assert.match(r.comment!, /API Error: 500/);
+  assert.match(r.comment!, /^#7 handed back; no unpushed commits on agent\/issue-7\.$/m);
+  assert.doesNotMatch(r.comment!, /Usage limit/);
+});
+
+test("an issue the agent already moved to ready-for-human keeps its labels and assignee, and still gets the comment", async () => {
+  const r = await agentFailed({ tag: "AgentIdleTimeoutError", message: "idle", issue: { labels: [{ name: "ready-for-human" }] } });
+  assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue edit")), []);
+  assert.match(r.stop, /#7 left as is \(no agent:working label\)/);
+  assert.match(r.comment!, /^## Agent run failed$/m);
+  // The Claim Gate refuses it, so no rerun advice.
+  assert.doesNotMatch(r.stop + r.comment!, /Rerun/);
+});
+
+test("a failed hand-back still shows the agent's failure and says to reset the issue by hand", async () => {
+  const r = await agentFailed({ env: { FAKE_GH_FAIL_CMD: "issue edit" } });
+  assert.match(r.stop, /^usage limit hit, resets 7am \(UTC\)\. Handing #7 back failed: .*fake gh failed/s);
+  assert.match(r.stop, /Reset it by hand: unassign it, remove agent:working, add ready-for-agent\. Rerun after reset: npm run work -- acme\/widget-api 7$/);
+});
+
+test("a failure before the claim never touches the issue", async () => {
+  const s = setup({ "composer.json": composerJson });
+  s.deps.run = (async () => {
+    throw fiberFailure("ExecError", "gate refused");
+  }) as unknown as Deps["run"];
+  await logged(() => assert.rejects(s.work(), /gate refused/));
+  const calls = existsSync(join(s.fake, "gh-calls")) ? s.faked("gh-calls") : "";
+  assert.doesNotMatch(calls, /^issue /m);
+});
+
+test("a failed comment after a hand-back says the hand-back worked", async () => {
+  const r = await agentFailed({ env: { FAKE_GH_FAIL_CMD: "issue comment" } });
+  assert.match(r.stop, /^usage limit hit, resets 7am \(UTC\)\. #7 handed back, but commenting on it failed: .*fake gh failed/s);
+  assert.doesNotMatch(r.stop, /Reset it by hand/);
+  assert.match(r.stop, /You've hit your 5-hour limit/);
+});
+
+test("a failed comment on an issue that wasn't handed back doesn't claim it was", async () => {
+  const r = await agentFailed({ issue: { labels: [{ name: "ready-for-human" }] }, env: { FAKE_GH_FAIL_CMD: "issue comment" } });
+  assert.match(r.stop, /#7 left as is \(no agent:working label\), but commenting on it failed/);
+});
+
+test("an issue whose PR is open stays claimed, and the comment names the PR", async () => {
+  // The agent pushed and opened the PR, then exited non-zero.
+  const r = await agentFailed({ prs: [{ number: 12, state: "OPEN" }] });
+  assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue edit")), []);
+  assert.match(r.stop, /#7 left claimed \(PR #12 is open\).* Review PR #12\.$/);
+  assert.match(r.comment!, /^Review PR #12\.$/m);
+});
+
+test("a closed PR from an earlier run doesn't stop the hand-back", async () => {
+  const r = await agentFailed({ prs: [{ number: 12, state: "CLOSED" }] });
+  assert.match(r.stop, /#7 handed back/);
+});
+
+test("a failed commit count doesn't stop the hand-back", async () => {
+  const r = await agentFailed({ breakClone: true });
+  assert.ok(r.ghCalls.some((c) => c.startsWith("issue edit")), r.ghCalls.join("\n"));
+  assert.match(r.stop, /#7 handed back; unknown number of unpushed commits on agent\/issue-7\./);
+});
+
+test("uncommitted changes Sandcastle kept are reported", async () => {
+  const r = await agentFailed({ fields: { preservedWorktreePath: "/host/worktree" } });
+  assert.match(r.comment!, /uncommitted changes kept in Sandcastle's worktree/);
+  assert.doesNotMatch(r.comment!, /\/host\/worktree/);
 });
