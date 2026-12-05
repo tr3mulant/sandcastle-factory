@@ -1,146 +1,210 @@
-import { run, claudeCode } from "@ai-hero/sandcastle";
+import { claudeCode, type run } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { INSTALL_FAILED, installHook, mergePackageList, parseTarget, planRun, RUN_MOUNT, RUN_RECORD } from "./run-plan.ts";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { FACTORY_CONTEXT } from "./dockerfile.ts";
+import { installHook, mergePackageList, planRun } from "./run-plan.ts";
+import { isStop, type Stop } from "./stop.ts";
+import { parseTarget } from "./target.ts";
 
-function read(path: string) {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return undefined;
-  }
-}
-function stopOn<T extends object>(result: T | { stop: string }): T {
-  if (!("stop" in result)) return result;
-  console.error(result.stop);
-  process.exit(1);
-}
-const { repo, ghToken, clonePath } = stopOn(parseTarget(process.argv.slice(2), process.env));
-const clone = resolve(clonePath);
+// A reason the run can't go ahead: main prints only its message.
+export class StopError extends Error {}
 
-// One-shot credential helper: the token comes from the environment, so it never lands in
-// the clone's .git/config or remote URL.
-function git(...args: string[]) {
-  execFileSync(
-    "git",
-    ["-c", "credential.helper=", "-c", 'credential.helper=!f() { echo username=x-access-token; echo "password=$FACTORY_GH_TOKEN"; }; f', ...args],
-    { stdio: "inherit", env: { ...process.env, FACTORY_GH_TOKEN: ghToken } },
-  );
-}
-if (!existsSync(clone)) git("clone", `https://github.com/${repo}.git`, clone);
-else git("-C", clone, "fetch", "origin");
-const exclude = `${clone}/.git/info/exclude`;
-if (!readFileSync(exclude, { encoding: "utf8", flag: "a+" }).split("\n").includes(".sandcastle/")) {
-  appendFileSync(exclude, "\n.sandcastle/\n"); // Sandcastle's scratch folder, ignored locally only
-}
+export type Deps = {
+  run: typeof run;
+  // Where Target Repos are cloned from, as <gitBaseUrl>/<owner>/<repo>.git.
+  gitBaseUrl?: string;
+  // The factory checkout, holding .repos/, .overrides/ and node_modules/.
+  root?: string;
+};
 
-// The Target Repo's files as of origin/HEAD, so a stale or dirty working tree never matters.
-const plan = stopOn(planRun(process.argv.slice(2), process.env, (path) => {
-  if (!path.startsWith(`${clonePath}/`)) return read(path);
-  try {
-    return execFileSync("git", ["-C", clone, "show", `origin/HEAD:${path.slice(clonePath.length + 1)}`], { encoding: "utf8", stdio: "pipe" });
-  } catch {
-    return undefined;
-  }
-}));
-const { issue } = plan;
-
-// Docker's layer cache decides what rebuilds. One identical retry heals network glitches.
-function build(command: string, args: string[], input?: string) {
-  for (let attempt = 1; ; attempt++) {
-    const result = spawnSync(command, args, { input, encoding: "utf8" });
-    if (result.status === 0) return;
-    if (attempt === 2) {
-      console.error(`${result.stdout}${result.stderr}${result.error ?? ""}`);
-      console.error(`image build failed twice for ${plan.imageName}. To rebuild from scratch:\n  ${plan.freshCommand}`);
-      process.exit(1);
-    }
-    console.error(`image build failed for ${plan.imageName}, retrying once`);
-  }
-}
-
-console.log(plan.baseSource);
-if (plan.devcontainer) {
-  // devcontainer build sees origin/HEAD, not the clone's working tree.
-  // ponytail: git archive skips submodules and LFS content; check them out properly if a devcontainer needs them
-  const workspace = mkdtempSync(join(tmpdir(), "sandcastle-devcontainer-"));
-  try {
-    execFileSync("sh", ["-c", 'git -C "$1" archive origin/HEAD | tar -x -C "$2"', "sh", clone, workspace]);
-    build(resolve("node_modules/.bin/devcontainer"), [
-      "build", "--workspace-folder", workspace, "--config", join(workspace, plan.devcontainer.config),
-      "--image-name", plan.devcontainer.image, ...(plan.fresh ? ["--no-cache"] : []),
-    ]);
-  } finally {
-    rmSync(workspace, { recursive: true, force: true });
-  }
-}
-mkdirSync(plan.buildContext, { recursive: true }); // a devcontainer base may have no Overrides folder yet
-const buildArgs = [
-  // sandcastle-base:* only exists locally, so it can't be pulled; devcontainer build --no-cache refreshed it.
-  "build", "-t", plan.imageName, ...(plan.fresh ? [...(plan.devcontainer ? [] : ["--pull"]), "--no-cache"] : []),
-  "--build-arg", `AGENT_UID=${process.getuid!()}`, "--build-arg", `AGENT_GID=${process.getgid!()}`,
-  "--build-arg", `CACHE_DATE=${new Date().toISOString().slice(0, 10)}`,
-  "-f", "-", plan.buildContext,
+// The git arguments that make the factory's token the only credential: a one-shot helper reading
+// it from the environment, so it never lands in the clone's .git/config or remote URL.
+export const CREDENTIALS = [
+  "-c", "credential.helper=",
+  "-c", 'credential.helper=!f() { echo username=x-access-token; echo "password=$FACTORY_GH_TOKEN"; }; f',
 ];
-build("docker", buildArgs, plan.dockerfile);
 
-// The run's record of packages the agent added with add-package, starting empty.
-const runDir = resolve(plan.runDir);
-const record = `${runDir}/${RUN_RECORD}`;
-rmSync(runDir, { recursive: true, force: true });
-mkdirSync(runDir, { recursive: true });
-writeFileSync(record, "");
+// The most of one Target Repo file Detection reads.
+const MAX_FILE = 64 * 1024 * 1024;
 
-await run({
-  name: `${repo}#${issue}`,
-  cwd: clone,
-  // Tokens are passed explicitly: Sandcastle only forwards variables named in the target
-  // repo's .sandcastle/.env, and we keep that file out of target repos.
-  sandbox: docker({
-    imageName: plan.imageName,
-    env: { GH_TOKEN: plan.ghToken },
-    mounts: [{ hostPath: runDir, sandboxPath: RUN_MOUNT }],
-  }),
-  agent: claudeCode("claude-opus-5-5", { env: { CLAUDE_CODE_OAUTH_TOKEN: plan.claudeToken } }),
-  promptFile: "./prompts/work-issue.md",
-  promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: `${RUN_MOUNT}/${RUN_RECORD}`, INSTALL_FAILED: `${RUN_MOUNT}/${INSTALL_FAILED}` },
-  maxIterations: 1,
-  // The agent commits on this branch, pushes it and opens a PR. main is protected: PRs only.
-  // Sandcastle works in its own worktree, so the clone's working tree is never touched.
-  branchStrategy: { type: "branch", branch: `agent/issue-${issue}`, baseBranch: "origin/HEAD" },
-  hooks: {
-    sandbox: {
-      // Sandbox hooks run in parallel, so each entry chains its own steps with &&.
-      onSandboxReady: [
-        {
-          // Gate + claim, before the agent starts. Fails the run unless a human approved the
-          // issue (ready-for-agent) and nobody has claimed it (no assignee).
-          command: [
-            `gh issue view ${issue} --json labels,assignees --jq '${plan.claimGate}'`,
-            `gh label create agent:working --color FBCA04 --description "An agent is working on this issue" --force`,
-            `gh issue edit ${issue} --add-assignee @me --add-label agent:working --remove-label ready-for-agent`,
-            `gh auth setup-git`, // lets git push over HTTPS with GH_TOKEN
-          ].join(" && "),
-        },
-        ...(plan.installCommands.length ? [{ command: installHook(plan.installCommands, RUN_MOUNT), timeoutMs: 600_000 }] : []),
-      ],
-    },
-  },
-}).catch((error) => {
-  console.error(`If the sandbox didn't start, rebuild the image from scratch:\n  ${plan.freshCommand}`);
-  throw error;
-}).finally(() => {
-  // Also after failed or blocked runs, so the next image keeps what this one was missing.
-  // The agent can replace the record with a symlink (to a host file, /dev/zero, ...): read only a regular file.
-  const isFile = lstatSync(record, { throwIfNoEntry: false })?.isFile();
-  if (!isFile) console.error(`not merging ${record}: it isn't a regular file`);
-  const merged = mergePackageList(read(plan.packageList) ?? "", isFile ? read(record) ?? "" : "");
-  for (const name of merged.rejected) console.error(`not added to Package List, not an apt package name: ${JSON.stringify(name)}`);
-  if (merged.added.length) {
-    writeFileSync(plan.packageList, merged.list);
-    console.log(`added to Package List: ${merged.added.join(" ")}`);
+const PROMPT = fileURLToPath(new URL("../prompts/work-issue.md", import.meta.url));
+
+function stopOn<T extends object>(result: T | Stop): T {
+  if (isStop(result)) throw new StopError(result.stop);
+  return result;
+}
+
+export async function work(args: readonly string[], env: Record<string, string | undefined>, deps: Deps) {
+  const { gitBaseUrl = "https://github.com", root = process.cwd() } = deps;
+  const at = (path: string) => resolve(root, path);
+  const read = (path: string) => {
+    try {
+      return readFileSync(at(path), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  };
+  const { repo, ghToken, clonePath } = stopOn(parseTarget(args, env));
+  const clone = at(clonePath);
+
+  const git = (...gitArgs: string[]) =>
+    execFileSync("git", [...CREDENTIALS, ...gitArgs], { stdio: "inherit", env: { ...env, FACTORY_GH_TOKEN: ghToken } });
+  if (!existsSync(clone)) git("clone", `${gitBaseUrl}/${repo}.git`, clone);
+  else git("-C", clone, "fetch", "origin");
+  const exclude = `${clone}/.git/info/exclude`;
+  if (!readFileSync(exclude, { encoding: "utf8", flag: "a+" }).split("\n").includes(".sandcastle/")) {
+    appendFileSync(exclude, "\n.sandcastle/\n"); // Sandcastle's scratch folder, ignored locally only
   }
-});
+
+  // The Target Repo's files as of origin/HEAD, so a stale or dirty working tree never matters.
+  // Only a path that isn't in the tree is missing: any other failure stops the run.
+  const gitRead = (file: string, gitArgs: string[]) => {
+    try {
+      return execFileSync("git", ["-C", clone, ...gitArgs], { encoding: "utf8", stdio: "pipe", maxBuffer: MAX_FILE });
+    } catch (error) {
+      const reason = (error as NodeJS.ErrnoException).code === "ENOBUFS" ? "it's over 64 MiB" : (error as Error).message;
+      throw new StopError(`can't read ${file} in ${repo}: ${reason}`);
+    }
+  };
+  const has = (file: string) => gitRead(file, ["ls-tree", "--name-only", "origin/HEAD", "--", file]) !== "";
+  const plan = stopOn(planRun(
+    args,
+    env,
+    { read, exists: (path) => existsSync(at(path)) },
+    { read: (file) => (has(file) ? gitRead(file, ["show", `origin/HEAD:${file}`]) : undefined), exists: has },
+  ));
+  const { issue, fresh, freshCommand } = plan.target;
+
+  // Docker's layer cache decides what rebuilds. One identical retry heals network glitches.
+  // Output goes to a log beside Sandcastle's, never into memory; a second failure shows its end.
+  function build(image: string, command: string, buildArgs: string[], { input, hint, action = "build" }: { input?: string; hint?: string; action?: string } = {}) {
+    const log = join(clone, ".sandcastle/logs", `${action}-${image.replace(/[:/]/g, "-")}.log`);
+    mkdirSync(dirname(log), { recursive: true });
+    for (let attempt = 1; ; attempt++) {
+      const fd = openSync(log, "w");
+      const result = spawnSync(command, buildArgs, { input, stdio: ["pipe", fd, fd], env });
+      closeSync(fd);
+      if (result.status === 0) return;
+      if (attempt === 2) {
+        const tail = execFileSync("tail", ["-n", "100", log], { encoding: "utf8" }).trimEnd();
+        throw new StopError([
+          ...(tail ? [tail] : []),
+          ...(result.error ? [String(result.error)] : []),
+          `image ${action} failed twice for ${image}. Full output: ${log}`,
+          ...(hint ? [hint] : []),
+          ...(fresh ? [] : [`To rebuild from scratch:\n  ${freshCommand}`]),
+        ].join("\n"));
+      }
+      console.error(`image ${action} failed for ${image}, retrying once`);
+    }
+  }
+
+  // The run's record of packages the agent added with add-package, starting empty. Cleared before
+  // any build: .run/ sits in the build context, and the last run's agent could leave anything there.
+  const runDir = at(plan.run.dir.host);
+  const record = at(plan.run.record.host);
+  rmSync(runDir, { recursive: true, force: true });
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(record, "");
+
+  console.log(plan.base.source);
+  if (plan.base.devcontainer) {
+    // Self-update pulls code, not dependencies: say so rather than report a failed build.
+    const devcontainer = at("node_modules/.bin/devcontainer");
+    if (!existsSync(devcontainer)) throw new StopError("node_modules/.bin/devcontainer is missing: run `npm ci` in the factory checkout");
+    // devcontainer build sees origin/HEAD, not the clone's working tree. A checkout, not git
+    // archive, so export-ignored files are there too; a throwaway index leaves the clone's alone.
+    // ponytail: skips submodules and LFS content; check them out properly if a devcontainer needs them
+    const { pull } = plan.base.devcontainer;
+    if (pull) build(pull, "docker", ["pull", pull], { action: "pull" });
+    const scratch = mkdtempSync(join(tmpdir(), "sandcastle-devcontainer-"));
+    const workspace = join(scratch, "workspace");
+    try {
+      mkdirSync(workspace);
+      execFileSync("git", ["-C", clone, `--work-tree=${workspace}`, "checkout", "origin/HEAD", "--", "."], {
+        stdio: "pipe",
+        // The smudge filter would fetch LFS content with the user's credentials, not the factory's.
+        env: { ...env, GIT_INDEX_FILE: join(scratch, "index"), GIT_LFS_SKIP_SMUDGE: "1" },
+      });
+      build(plan.base.devcontainer.image, devcontainer, [
+        "build", "--workspace-folder", workspace, "--config", join(workspace, plan.base.devcontainer.config),
+        "--image-name", plan.base.devcontainer.image, ...(fresh ? ["--no-cache"] : []),
+      ]);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+  build(plan.image.name, "docker", [
+    // sandcastle-base:* only exists locally, so it can't be pulled; devcontainer build --no-cache refreshed it.
+    "build", "-t", plan.image.name, ...(fresh ? [...(plan.base.devcontainer ? [] : ["--pull"]), "--no-cache"] : []),
+    "--build-arg", `AGENT_UID=${process.getuid!()}`, "--build-arg", `AGENT_GID=${process.getgid!()}`,
+    "--build-arg", `CACHE_DATE=${new Date().toISOString().slice(0, 10)}`,
+    "--build-context", `factory=${FACTORY_CONTEXT}`, "-f", "-", at(plan.image.context),
+  ], {
+    input: plan.image.dockerfile,
+    // A name that passes validation can still not exist in apt, and --fresh never touches the list.
+    hint: plan.image.packages.length ? `If the failure is in the Package List layer, edit ${at(plan.image.packageList)}` : undefined,
+  });
+
+  await deps.run({
+    name: `${repo}#${issue}`,
+    cwd: clone,
+    // Tokens are passed explicitly: Sandcastle only forwards variables named in the Target
+    // Repo's .sandcastle/.env, and we keep that file out of Target Repos.
+    sandbox: docker({
+      imageName: plan.image.name,
+      env: { GH_TOKEN: plan.target.ghToken },
+      mounts: [{ hostPath: runDir, sandboxPath: plan.run.dir.sandbox }],
+    }),
+    agent: claudeCode("claude-opus-5-5", { env: { CLAUDE_CODE_OAUTH_TOKEN: plan.target.claudeToken } }),
+    promptFile: PROMPT,
+    promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: plan.run.record.sandbox, INSTALL_FAILED: plan.run.installFailed.sandbox },
+    maxIterations: 1,
+    // The agent commits on this branch, pushes it and opens a PR. main is protected: PRs only.
+    // Sandcastle works in its own worktree, so the clone's working tree is never touched.
+    branchStrategy: { type: "branch", branch: `agent/issue-${issue}`, baseBranch: "origin/HEAD" },
+    hooks: {
+      sandbox: {
+        // Sandbox hooks run in parallel, so each entry chains its own steps with &&.
+        onSandboxReady: [
+          {
+            // The Claim Gate, before the agent starts. Fails the run unless a human approved the
+            // issue (ready-for-agent) and nobody has claimed it (no assignee). The marker comes
+            // first, so it's there however the gate ends.
+            command: [
+              `touch ${plan.run.started.sandbox}`,
+              `gh issue view ${issue} --json labels,assignees --jq '${plan.run.claimGate}'`,
+              `gh label create agent:working --color FBCA04 --description "An agent is working on this issue" --force`,
+              `gh issue edit ${issue} --add-assignee @me --add-label agent:working --remove-label ready-for-agent`,
+              `gh auth setup-git`, // lets git push over HTTPS with GH_TOKEN
+            ].join(" && "),
+          },
+          ...(plan.run.installCommands.length ? [{ command: installHook(plan.run.installCommands, plan.run.dir.sandbox), timeoutMs: 600_000 }] : []),
+        ],
+      },
+    },
+  }).catch((error) => {
+    // Sandcastle's errors don't say whether the container came up, so the sandbox's own marker does.
+    // It may not be the image (a branch conflict, Docker down), so the hint stays an "if".
+    if (!existsSync(at(plan.run.started.host)) && !fresh) {
+      console.error(`The sandbox didn't start. If the error above is about the image, rebuild it from scratch:\n  ${freshCommand}`);
+    }
+    throw error;
+  }).finally(() => {
+    // Also after failed or blocked runs, so the next image keeps what this one was missing.
+    // The agent can replace the record with a symlink (to a host file, /dev/zero, ...): read only a regular file.
+    const isFile = lstatSync(record, { throwIfNoEntry: false })?.isFile();
+    if (!isFile) console.error(`not merging ${record}: it isn't a regular file`);
+    const merged = mergePackageList(read(plan.image.packageList) ?? "", isFile ? readFileSync(record, "utf8") : "");
+    for (const name of merged.rejected) console.error(`not added to Package List, not an apt package name: ${JSON.stringify(name)}`);
+    if (merged.added.length) {
+      writeFileSync(at(plan.image.packageList), merged.list);
+      console.log(`added to Package List: ${merged.added.join(" ")}`);
+    }
+  });
+}
