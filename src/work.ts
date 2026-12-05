@@ -73,7 +73,7 @@ function newestPr(repo: string, branch: string, env: Record<string, string | und
  * on failure: cleanup never stops a run.
  */
 function pruneBranches(clone: string, repo: string, env: Record<string, string | undefined>) {
-  const warn = (what: string, error: unknown) => emit({ type: "message", level: "warning", text: `warning: ${what}: ${(error as Error).message.trim()}` });
+  const warn = (what: string, error: unknown) => emit({ type: "message", level: "warning", text: `${what}: ${(error as Error).message.trim()}` });
   let refs: string;
   try {
     refs = execFileSync("git", ["-C", clone, "for-each-ref", "--format=%(refname:short) %(worktreepath)", "refs/heads/agent/"], { encoding: "utf8", stdio: "pipe" });
@@ -343,6 +343,8 @@ export async function work(args: readonly string[], env: Record<string, string |
     // ponytail: the install hook runs Target Repo code that could touch the marker, so a refused run
     // would try to hand back another run's claim; the open-PR and agent:working guards still apply.
     // Harden it (a marker only the gate's user can write) if Target Repos stop being the dev's own.
+    // The gate (or the claim) failed: the claim event already printed why.
+    if (existsSync(at(plan.run.started.host)) && !existsSync(at(plan.run.claimed.host))) throw new StopError(`#${issue} not claimed`);
     if (existsSync(at(plan.run.claimed.host))) {
       throw new StopError(handBack(runFailure(error), { clone, repo, issue, branch, env: { ...env, GH_TOKEN: ghToken } }));
     }
@@ -371,7 +373,7 @@ export async function work(args: readonly string[], env: Record<string, string |
     const newest = newestPr(repo, branch, { ...env, GH_TOKEN: ghToken });
     if (newest?.state === "OPEN") pr = newest.url;
   } catch (error) {
-    emit({ type: "message", level: "warning", text: `warning: can't look up the PR for ${branch}: ${(error as Error).message.trim()}` });
+    emit({ type: "message", level: "warning", text: `can't look up the PR for ${branch}: ${(error as Error).message.trim()}` });
   }
   return resultEvent(result, pr);
 }

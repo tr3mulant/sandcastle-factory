@@ -40,7 +40,7 @@ cat "$FAKE_DIR/prs/$head" 2>/dev/null || echo "[]"
 `;
 
 // What Sandcastle's run() returns, as far as work() reads it.
-const RETURNED = { branch: "agent/issue-7", commits: [] };
+const RETURNED = { branch: "agent/issue-7", commits: [], completionSignal: "<promise>COMPLETE</promise>" };
 
 const composerJson = JSON.stringify({ require: { php: "^8.4" } });
 
@@ -251,7 +251,7 @@ async function failedRun(step: (root: string) => void) {
   }) as unknown as Deps["run"];
   const error = mock.method(console, "error", () => {});
   try {
-    await assert.rejects(s.work(), /agent failed/);
+    await assert.rejects(s.work());
     return error.mock.calls.map((c) => String(c.arguments[0])).join("\n");
   } finally {
     error.mock.restore();
@@ -592,6 +592,6 @@ test("a gate refusal prints why the issue wasn't claimed", async () => {
     writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
     throw new Error("onSandboxReady failed: #7 is not labeled ready-for-agent, or is already assigned");
   }) as unknown as Deps["run"];
-  const out = await logged(() => assert.rejects(s.work()));
+  const out = await logged(() => assert.rejects(s.work(), (e: Error) => e instanceof StopError && e.message === "#7 not claimed"));
   assert.ok(out.log.includes("#7 not claimed: onSandboxReady failed: #7 is not labeled ready-for-agent, or is already assigned"), out.log.join("\n"));
 });

@@ -27,7 +27,7 @@ export type RunEvent =
   | { type: "install"; ok: boolean }
   | { type: "text"; text: string }
   | { type: "toolCall"; name: string; args: string }
-  | { type: "result"; ok: true; branch: string; commits: number; pr?: string }
+  | { type: "result"; ok: true; branch: string; commits: number; pr?: string; log?: string }
   | { type: "result"; ok: false; reason: string };
 
 /** The last event of every run. */
@@ -36,16 +36,24 @@ export type ResultEvent = Extract<RunEvent, { type: "result" }>;
 /** The longest tool argument a console line shows. */
 const MAX_ARGS = 120;
 
-/** The `result` event of a run that returned: its branch, its commit count and its open PR, if any. */
-export function resultEvent(result: Pick<RunResult, "branch" | "commits">, pr?: string): ResultEvent {
-  return { type: "result", ok: true, branch: result.branch, commits: result.commits.length, ...(pr ? { pr } : {}) };
+/**
+ * The `result` event of a run that returned: its branch, commit count, log and open PR, if any. The
+ * agent signals completion both after opening its PR and after marking itself blocked, so a run
+ * with neither a signal nor a PR stopped before it finished.
+ */
+export function resultEvent(result: Pick<RunResult, "branch" | "commits" | "completionSignal" | "logFilePath">, pr?: string): ResultEvent {
+  const commits = result.commits.length;
+  if (!result.completionSignal && !pr) {
+    return { type: "result", ok: false, reason: `the agent stopped without finishing (${commits} commit${commits === 1 ? "" : "s"} on ${result.branch})${result.logFilePath ? `. Log: ${result.logFilePath}` : ""}` };
+  }
+  return { type: "result", ok: true, branch: result.branch, commits, ...(pr ? { pr } : {}), ...(result.logFilePath ? { log: result.logFilePath } : {}) };
 }
 
 /** The console text for an event. A `text` event is a chunk of the agent's prose, not a whole line. */
 export function render(event: RunEvent): string {
   switch (event.type) {
     case "message":
-      return event.text;
+      return event.level === "warning" ? `warning: ${event.text}` : event.text;
     case "build":
       switch (event.phase) {
         case "start":
