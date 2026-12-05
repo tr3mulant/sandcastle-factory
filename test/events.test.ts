@@ -22,8 +22,9 @@ test("a returned run's result has its branch, commit count and PR", () => {
 
 test("a run that returned with no completion signal and no PR failed", () => {
   assert.deepEqual(resultEvent({ branch: "agent/issue-7", commits: [{ sha: "a" }], logFilePath: "/l.log" }), {
-    type: "result", ok: false, reason: "the agent stopped without finishing (1 commit on agent/issue-7). Log: /l.log",
+    type: "result", ok: false, reason: "the agent stopped without finishing (1 commit on agent/issue-7)", log: "/l.log",
   });
+  assert.equal(render({ type: "result", ok: false, reason: "stopped", log: "/l.log" }), "failed: stopped. Log: /l.log");
 });
 
 test("a failed run's result is its reason", () => {
