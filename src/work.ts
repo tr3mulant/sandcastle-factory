@@ -236,7 +236,7 @@ export async function work(args: readonly string[], env: Record<string, string |
           output: [tail, ...(result.error ? [String(result.error)] : [])].filter(Boolean).join("\n"),
           hints: [...(hint ? [hint] : []), ...(fresh ? [] : [`To rebuild from scratch:\n  ${freshCommand}`])],
         });
-        throw new StopError(`image ${action} failed twice for ${image}`);
+        throw new Error(`image ${action} failed twice for ${image}`);
       }
       emit({ type: "build", action, image, phase: "retry" });
     }
