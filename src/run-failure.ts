@@ -2,7 +2,7 @@
  * Why a claimed run failed, trimmed for a public issue comment. `agent`: the agent itself failed, not
  * a hook, sync or teardown. `dirty`: Sandcastle kept its worktree for uncommitted changes.
  */
-export type RunFailure = ({ kind: "usage-limit"; resets: string } | { kind: "other" }) & { reason: string; dirty: boolean; agent: boolean };
+export type RunFailure = ({ kind: "usage-limit"; resets: string; agent: true } | { kind: "other"; agent: boolean }) & { reason: string; dirty: boolean };
 
 /** Sandcastle's errors once the agent is running. */
 const AGENT_TAGS = ["AgentError", "AgentIdleTimeoutError"];
@@ -36,12 +36,14 @@ function isJson(line: string) {
  * "You've hit your 5-hour limit · resets 7am (UTC)".
  */
 export function runFailure(thrown: unknown): RunFailure {
-  const error = failed((thrown as { [CAUSE]?: Cause } | null)?.[CAUSE]) ?? thrown;
-  const agent = error instanceof Error && "_tag" in error && AGENT_TAGS.includes(String(error._tag));
+  const inner = failed((thrown as { [CAUSE]?: Cause } | null)?.[CAUSE]);
+  // Only an error unwrapped from the Cause is Sandcastle's own, so only it can be the agent's.
+  const agent = inner instanceof Error && "_tag" in inner && AGENT_TAGS.includes(String(inner._tag));
+  const error = inner ?? thrown;
   const message = error instanceof Error ? error.message : String(error);
   // With no stderr, Sandcastle appends the agent's stdout events: JSON lines stay private.
   const reason = message.split("\n").filter((l) => l.trim() && !isJson(l)).slice(0, MAX_LINES).map((l) => l.slice(0, MAX_LINE)).join("\n");
-  const dirty = error instanceof Error && "preservedWorktreePath" in error && Boolean(error.preservedWorktreePath);
+  const dirty = Boolean((error as { preservedWorktreePath?: unknown } | null)?.preservedWorktreePath);
   const resets = agent ? message.match(/You[’']ve hit your (?:[^\n]* )?limit · resets ([^\n]+)/)?.[1]?.trim() : undefined;
-  return resets ? { kind: "usage-limit", resets, reason, dirty, agent } : { kind: "other", reason, dirty, agent };
+  return resets ? { kind: "usage-limit", resets, reason, dirty, agent: true } : { kind: "other", reason, dirty, agent };
 }

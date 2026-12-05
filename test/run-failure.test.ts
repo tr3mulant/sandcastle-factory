@@ -51,6 +51,9 @@ test("a non-agent error that looks like a usage limit is still other", () => {
 
 test("errors that aren't FiberFailures are non-agent failures", () => {
   assert.deepEqual(runFailure(new Error("docker down")), { kind: "other", reason: "docker down", dirty: false, agent: false });
+  // Not unwrapped from a FiberFailure: run() never throws it this way, so it isn't Sandcastle's agent error.
+  assert.equal(runFailure(Object.assign(new Error("You've hit your limit · resets 3pm"), { _tag: "AgentError" })).kind, "other");
+  assert.equal(runFailure(Object.assign(new Error("x"), { _tag: "AgentError" })).agent, false);
   assert.equal(runFailure("string").reason, "string");
 });
 
