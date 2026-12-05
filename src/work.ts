@@ -37,6 +37,34 @@ const MAX_FILE = 64 * 1024 * 1024;
 
 const PROMPT = fileURLToPath(new URL("../prompts/work-issue.md", import.meta.url));
 
+/**
+ * Deletes the clone's local agent/* branches whose newest PR is merged or closed, so they don't
+ * pile up and a re-run branches fresh from origin/HEAD. Keeps open PRs, branches with no PR, and
+ * branches checked out in a worktree. Only warns on failure: cleanup never stops a run.
+ */
+function pruneBranches(clone: string, repo: string, env: Record<string, string | undefined>) {
+  const warn = (what: string, error: unknown) => console.error(`warning: ${what}: ${(error as Error).message.trim()}`);
+  let refs: string;
+  try {
+    refs = execFileSync("git", ["-C", clone, "for-each-ref", "--format=%(refname:short) %(worktreepath)", "refs/heads/agent/"], { encoding: "utf8", stdio: "pipe" });
+  } catch (error) {
+    return warn("can't list agent/* branches", error);
+  }
+  for (const line of refs.split("\n")) {
+    const [branch, worktree] = line.split(" ");
+    if (!branch || worktree) continue;
+    try {
+      // gh lists newest first.
+      const [pr] = JSON.parse(execFileSync("gh", ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "1", "--json", "number,state"], { encoding: "utf8", stdio: "pipe", env })) as { number: number; state: string }[];
+      if (!pr || pr.state === "OPEN") continue;
+      execFileSync("git", ["-C", clone, "branch", "-D", branch], { stdio: "pipe" });
+      console.log(`pruned ${branch} (PR #${pr.number} ${pr.state.toLowerCase()})`);
+    } catch (error) {
+      warn(`can't look up the PR for ${branch} or delete it`, error);
+    }
+  }
+}
+
 function stopOn<T extends object>(result: T | Stop): T {
   if (isStop(result)) throw new StopError(result.stop);
   return result;
@@ -64,6 +92,7 @@ export async function work(args: readonly string[], env: Record<string, string |
   if (!readFileSync(exclude, { encoding: "utf8", flag: "a+" }).split("\n").includes(".sandcastle/")) {
     appendFileSync(exclude, "\n.sandcastle/\n"); // Sandcastle's scratch folder, ignored locally only
   }
+  pruneBranches(clone, repo, { ...env, GH_TOKEN: ghToken });
 
   // The Target Repo's files as of origin/HEAD, so a stale or dirty working tree never matters.
   // Only a path that isn't in the tree is missing: any other failure stops the run.
