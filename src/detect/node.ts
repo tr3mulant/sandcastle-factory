@@ -4,12 +4,13 @@ import { type Detected, type Files, type Reader, toolchainOnly } from "./stack.t
 /** Official node images (majors still maintained), oldest first. */
 const NODE_VERSIONS = ["22", "24", "26"];
 
+const BUN = { pm: "bun", install: "bun install --frozen-lockfile" };
+const NPM = { pm: "npm", install: "npm ci" };
+
 /**
  * First match wins. No lockfile: no install, so the factory never creates a lockfile the agent
  * might commit. Yarn's install depends on its major; see nodeInstall.
  */
-const BUN = { pm: "bun", install: "bun install --frozen-lockfile" };
-const NPM = { pm: "npm", install: "npm ci" };
 const NODE_LOCKFILES = [
   { file: "bun.lock", ...BUN },
   { file: "bun.lockb", ...BUN },

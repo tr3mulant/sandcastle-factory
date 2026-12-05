@@ -1,6 +1,6 @@
 import type { Files, Reader } from "./detect/stack.ts";
 import { detectionBase, STACK_PRIORITY } from "./detection.ts";
-import { buildDockerfile } from "./dockerfile.ts";
+import { buildDockerfile, FACTORY_LAYER } from "./dockerfile.ts";
 import { parsePackageList } from "./package-list.ts";
 import { isStop, type Stop } from "./stop.ts";
 import { parseTarget, type Target } from "./target.ts";
@@ -63,9 +63,6 @@ export type RunPlan = {
 const RUN_MOUNT = "/home/agent/.factory-run";
 const RUN_RECORD = "packages-added";
 const INSTALL_FAILED = "install-failed";
-
-/** The Factory Layer, in the factory checkout. Shared by every Base Image (Debian/Ubuntu only). */
-const FACTORY_LAYER = "src/factory-layer.Dockerfile";
 
 /**
  * The sandbox hook for the dependency installs. Runs every one and always exits 0, so a failed

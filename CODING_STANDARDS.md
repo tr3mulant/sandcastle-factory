@@ -2,7 +2,7 @@
 
 ## Comments
 
-Document exported declarations and type members with `/** */` (TSDoc), not `//`. Use `//` only inside function bodies.
+A comment on an exported declaration or a type member is `/** */` (TSDoc), not `//`. Use `//` only inside function bodies.
 
 A comment that describes a function goes on that function, not at the top of the file above the imports.
 
