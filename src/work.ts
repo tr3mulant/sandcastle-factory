@@ -51,6 +51,20 @@ function onPr(clone: string, branch: string, headRefOid: string): boolean {
   }
 }
 
+/** The newest PR from `branch` of the Target Repo itself; throws if gh fails. */
+function newestPr(repo: string, branch: string, env: Record<string, string | undefined>) {
+  const owner = repo.split("/")[0]!.toLowerCase();
+  // --head matches the branch name in forks too, so keep only PRs from the Target Repo itself.
+  // ponytail: looks at the newest 20 PRs for the name; enough unless forks reuse it heavily
+  const json = execFileSync("gh", [
+    "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "20", "--json", "number,state,headRefOid,headRepositoryOwner",
+  ], { encoding: "utf8", stdio: "pipe", env });
+  // headRepositoryOwner is null when the PR's fork was deleted.
+  type Pr = { number: number; state: "OPEN" | "CLOSED" | "MERGED"; headRefOid: string; headRepositoryOwner: { login: string } | null };
+  // gh lists newest first.
+  return (JSON.parse(json) as Pr[]).find((p) => p.headRepositoryOwner?.login.toLowerCase() === owner);
+}
+
 /**
  * Deletes the clone's local agent/* branches whose newest PR is merged or closed, so they don't
  * pile up and a re-run branches fresh from origin/HEAD. Keeps open PRs, branches with no PR,
@@ -59,7 +73,6 @@ function onPr(clone: string, branch: string, headRefOid: string): boolean {
  */
 function pruneBranches(clone: string, repo: string, env: Record<string, string | undefined>) {
   const warn = (what: string, error: unknown) => console.error(`warning: ${what}: ${(error as Error).message.trim()}`);
-  const owner = repo.split("/")[0]!.toLowerCase();
   let refs: string;
   try {
     refs = execFileSync("git", ["-C", clone, "for-each-ref", "--format=%(refname:short) %(worktreepath)", "refs/heads/agent/"], { encoding: "utf8", stdio: "pipe" });
@@ -70,15 +83,7 @@ function pruneBranches(clone: string, repo: string, env: Record<string, string |
     const [branch, worktree] = line.split(" ");
     if (!branch || worktree) continue;
     try {
-      // --head matches the branch name in forks too, so keep only PRs from the Target Repo itself.
-      // ponytail: looks at the newest 20 PRs for the name; enough unless forks reuse it heavily
-      const json = execFileSync("gh", [
-        "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "20", "--json", "number,state,headRefOid,headRepositoryOwner",
-      ], { encoding: "utf8", stdio: "pipe", env });
-      // headRepositoryOwner is null when the PR's fork was deleted.
-      type Pr = { number: number; state: "OPEN" | "CLOSED" | "MERGED"; headRefOid: string; headRepositoryOwner: { login: string } | null };
-      // gh lists newest first.
-      const pr = (JSON.parse(json) as Pr[]).find((p) => p.headRepositoryOwner?.login.toLowerCase() === owner);
+      const pr = newestPr(repo, branch, env);
       if (!pr || pr.state === "OPEN" || !onPr(clone, branch, pr.headRefOid)) continue;
       execFileSync("git", ["-C", clone, "branch", "-D", branch], { stdio: "pipe" });
       console.log(`pruned ${branch} (PR #${pr.number} ${pr.state.toLowerCase()})`);
@@ -89,40 +94,60 @@ function pruneBranches(clone: string, repo: string, env: Record<string, string |
 }
 
 /**
- * After the agent failed past the claim: hands the issue back to the Claim Gate, if it still has
- * agent:working, and comments why on it. Returns the line for the dev; if a step fails, the line
- * still names the agent's failure and says what to finish by hand.
+ * After the agent failed past the claim: hands the issue back to the Claim Gate and comments why on
+ * it. Leaves the issue alone if its PR is open or it lost agent:working (the agent marked itself
+ * blocked, or a human took over). Returns one line for the dev; if a step fails, the line still
+ * names the agent's failure and says what to finish by hand.
  */
 function handBack(failure: AgentFailure, { clone, repo, issue, branch, env }: { clone: string; repo: string; issue: string; branch: string; env: Record<string, string | undefined> }) {
   const resets = failure.kind === "usage-limit" ? failure.resets : undefined;
-  const head = resets ? `usage limit hit, resets ${resets}. ` : `agent run failed:\n${failure.reason}\n`;
-  const rerun = `${resets ? "Rerun after reset" : "Rerun"}: npm run work -- ${repo} ${issue}`;
+  const lead = resets ? `usage limit hit, resets ${resets}.` : "agent run failed.";
+  const rerun = `Rerun${resets ? " after reset" : ""}: npm run work -- ${repo} ${issue}`;
   const gh = (args: string[], input?: string) => execFileSync("gh", args, { encoding: "utf8", stdio: "pipe", env, input });
-  let handedBack = false;
+
+  // The agent's commits no origin ref has: Sandcastle leaves them on the clone's branch. No branch counts 0.
+  let count: number | undefined;
   try {
-    // The agent's commits no origin ref has: Sandcastle leaves them on the clone's branch. No branch counts 0.
-    const count = Number(execFileSync("git", ["-C", clone, "rev-list", "--count", "--ignore-missing", `refs/heads/${branch}`, "--not", "--remotes=origin"], { encoding: "utf8", stdio: "pipe" }));
-    const plural = count === 1 ? "" : "s";
+    count = Number(execFileSync("git", ["-C", clone, "rev-list", "--count", "--ignore-missing", `refs/heads/${branch}`, "--not", "--remotes=origin"], { encoding: "utf8", stdio: "pipe" }));
+  } catch {
+    // Unknown, said so below; the hand-back matters more.
+  }
+  const kept = [
+    count === undefined ? `unknown number of unpushed commits on ${branch}` : `${count || "no"} unpushed commit${count === 1 ? "" : "s"} on ${branch}`,
+    ...(failure.dirty ? ["uncommitted changes kept in Sandcastle's worktree"] : []),
+  ].join(", ");
+
+  let status: string;
+  let next: string;
+  try {
+    const pr = newestPr(repo, branch, env);
     const { labels } = JSON.parse(gh(["issue", "view", issue, "--repo", repo, "--json", "labels"])) as { labels: { name: string }[] };
-    // Without agent:working, the agent marked itself blocked or a human took over: their labels stand.
-    const working = labels.some((l) => l.name === "agent:working");
-    if (working) gh(["issue", "edit", issue, "--repo", repo, "--remove-assignee", "@me", "--remove-label", "agent:working", "--add-label", "ready-for-agent"]);
-    handedBack = true;
+    if (pr?.state === "OPEN") {
+      // A finished run keeps agent:working while its PR is open; a rerun would duplicate it.
+      [status, next] = [`left claimed (PR #${pr.number} is open)`, `Review PR #${pr.number}.`];
+    } else if (labels.some((l) => l.name === "agent:working")) {
+      gh(["issue", "edit", issue, "--repo", repo, "--remove-assignee", "@me", "--remove-label", "agent:working", "--add-label", "ready-for-agent"]);
+      [status, next] = ["handed back", rerun];
+    } else {
+      [status, next] = ["left as is (no agent:working label)", "The Claim Gate takes it again once it is ready-for-agent."];
+    }
+  } catch (error) {
+    return `${lead} Handing #${issue} back failed: ${(error as Error).message.trim()}\nReset it by hand: unassign it, remove agent:working, add ready-for-agent. ${rerun}`;
+  }
+
+  try {
     gh(["issue", "comment", issue, "--repo", repo, "--body-file", "-"], [
       "## Agent run failed",
-      "```text\n" + failure.reason + "\n```",
+      ...(failure.reason ? ["```text\n" + failure.reason + "\n```"] : []),
       ...(resets ? [`Usage limit resets ${resets}.`] : []),
-      count ? `\`${branch}\`: ${count} commit${plural} kept locally, not pushed. The next run continues from them.` : `\`${branch}\`: no commits.`,
-      `Rerun with \`npm run work -- ${repo} ${issue}\`.`,
+      `#${issue} ${status}; ${kept}.${count ? " The next run continues from them." : ""}`,
+      next,
     ].join("\n\n"));
-    const kept = count ? `${count} unpushed commit${plural} kept on ${branch}` : `no commits on ${branch}`;
-    return `${head}#${issue} ${working ? "handed back" : "left as is (no agent:working label)"}; ${kept}. ${rerun}`;
   } catch (error) {
-    const reason = (error as Error).message.trim();
-    return handedBack
-      ? `${head}#${issue} handed back, but commenting on it failed: ${reason}\n${rerun}`
-      : `${head}handing #${issue} back failed: ${reason}\nReset it by hand: unassign it, remove agent:working, add ready-for-agent. ${rerun}`;
+    // The comment would have carried the reason: show it here instead.
+    return `${lead} #${issue} ${status}, but commenting on it failed: ${(error as Error).message.trim()}\n${failure.reason}\n${next}`;
   }
+  return `${lead} #${issue} ${status}; ${kept}. ${next}`;
 }
 
 function stopOn<T extends object>(result: T | Stop): T {
