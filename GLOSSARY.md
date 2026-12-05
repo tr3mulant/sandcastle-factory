@@ -41,5 +41,9 @@ Everything one run needs, worked out up front from the command line, the Overrid
 _Avoid_: run config, job spec
 
 **Claim Gate**:
-The check at sandbox start that lets an agent take an issue only if a human marked it `ready-for-agent` and nobody is assigned; passing it claims the issue.
+The check on the host, before the image build, that lets an agent take an issue only if a human marked it `ready-for-agent` and nobody is assigned; passing it claims the issue.
 _Avoid_: approval check, lock
+
+**Hand-back**:
+Undoing a claim after a run failed past the Claim Gate: unassigning the issue and swapping `agent:working` back to `ready-for-agent`, with a comment saying why, so the Claim Gate can take it again. Under `--events`, tidepool does it, not the factory.
+_Avoid_: release, unclaim

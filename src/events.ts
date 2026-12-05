@@ -1,8 +1,8 @@
 import type { RunResult } from "@ai-hero/sandcastle";
 
 /**
- * One thing a run reports, as plain JSON-serialisable data. `render` turns it into a console line;
- * a later JSON-lines mode is a second renderer over the same events.
+ * One thing a run reports, as plain JSON-serialisable data. `render` turns it into a console line,
+ * `jsonLine` into a line of the --events stream.
  */
 export type RunEvent =
   | { type: "message"; level: "info" | "warning" | "error"; text: string }
@@ -27,8 +27,23 @@ export type RunEvent =
   | { type: "install"; ok: boolean }
   | { type: "text"; text: string }
   | { type: "toolCall"; name: string; args: string }
-  | { type: "result"; ok: true; branch: string; commits: number; pr?: string; log?: string }
-  | { type: "result"; ok: false; reason: string; log?: string };
+  | { type: "result"; outcome: "pr_opened"; branch: string; commits: number; pr: string; log?: string }
+  | { type: "result"; outcome: "blocked"; branch: string; commits: number; log?: string }
+  | {
+      type: "result";
+      outcome: "failed";
+      reason: string;
+      log?: string;
+
+      /** When Claude's usage limit resets, as Claude says it. Set only past the claim. */
+      resets?: string;
+
+      /** `resets` as ISO 8601 UTC, when it converts: main prints it as `resets-at=`. */
+      resetsAt?: string;
+
+      /** --events only: the unpushed commits and uncommitted changes the run left, as one line. */
+      kept?: string;
+    };
 
 /** The last event of every run. */
 export type ResultEvent = Extract<RunEvent, { type: "result" }>;
@@ -37,17 +52,38 @@ export type ResultEvent = Extract<RunEvent, { type: "result" }>;
 const MAX_ARGS = 120;
 
 /**
- * The `result` event of a run that returned: its branch, commit count, log and open PR, if any. The
- * agent signals completion both after opening its PR and after marking itself blocked, so a run
- * with neither a signal nor a PR stopped before it finished.
+ * The `result` event of a run that returned. An open PR from its branch means it opened one; else the
+ * issue labelled ready-for-human means the agent marked itself blocked; else it failed. The agent
+ * signals completion in both good cases, so without a signal it stopped before it finished.
  */
-export function resultEvent(result: Pick<RunResult, "branch" | "commits" | "completionSignal" | "logFilePath">, pr?: string): ResultEvent {
+export function resultEvent(
+  result: Pick<RunResult, "branch" | "commits" | "completionSignal" | "logFilePath">,
+  { pr, blocked }: { pr?: string; blocked: boolean },
+): ResultEvent {
+  const { branch } = result;
   const commits = result.commits.length;
   const log = result.logFilePath ? { log: result.logFilePath } : {};
-  if (!result.completionSignal && !pr) {
-    return { type: "result", ok: false, reason: `the agent stopped without finishing (${commits} commit${commits === 1 ? "" : "s"} on ${result.branch})`, ...log };
-  }
-  return { type: "result", ok: true, branch: result.branch, commits, ...(pr ? { pr } : {}), ...log };
+  if (pr) return { type: "result", outcome: "pr_opened", branch, commits, pr, ...log };
+  if (blocked) return { type: "result", outcome: "blocked", branch, commits, ...log };
+  const what = result.completionSignal ? "finished without opening a PR or marking the issue ready-for-human" : "stopped without finishing";
+  return { type: "result", outcome: "failed", reason: `the agent ${what} (${plural(commits, "commit")} on ${branch})`, ...log };
+}
+
+/** `n` and the noun, plural unless `n` is 1: "1 commit", "0 commits". */
+export function plural(n: number, noun: string) {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+/** The process exit code for a run's result: 75 (EX_TEMPFAIL) for a usage limit, so a scheduler can back off. */
+export function exitCode(result: ResultEvent): number {
+  if (result.outcome !== "failed") return 0;
+  return result.resets ? 75 : 1;
+}
+
+/** The --events line for an event: its type, when it happened, then its payload. */
+export function jsonLine(event: RunEvent, ts = new Date()): string {
+  const { type, ...payload } = event;
+  return JSON.stringify({ type, ts: ts.toISOString(), ...payload });
 }
 
 /** The console text for an event. A `text` event is a chunk of the agent's prose, not a whole line. */
@@ -78,17 +114,31 @@ export function render(event: RunEvent): string {
       return `▸ ${event.name}: ${short}`;
     }
     case "result":
-      return event.ok
-        ? `done: ${event.pr ? `PR ${event.pr}` : "no PR"} (${event.commits} commit${event.commits === 1 ? "" : "s"} on ${event.branch})`
-        : `failed: ${event.reason}${event.log ? `. Log: ${event.log}` : ""}`;
+      return event.outcome === "failed"
+        ? `failed: ${event.reason}${event.log ? `. Log: ${event.log}` : ""}`
+        : `done: ${event.outcome === "pr_opened" ? `PR ${event.pr}` : "no PR"} (${plural(event.commits, "commit")} on ${event.branch})`;
   }
 }
 
 /** Whether the agent's prose left the console mid-line. */
 let midLine = false;
 
-/** The only way a run reports progress: prints the event, problems on stderr. */
+/** Where --events mode writes its JSON lines: the real stdout. Unset in console mode. */
+let jsonOut: ((line: string) => void) | undefined;
+
+/**
+ * Switches to --events mode: every event becomes a JSON line on stdout, and anything else this
+ * process writes to stdout goes to stderr, so stdout holds nothing but events.
+ */
+export function jsonEvents() {
+  const stdout = process.stdout.write.bind(process.stdout);
+  jsonOut = (line) => stdout(`${line}\n`);
+  process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+}
+
+/** The only way a run reports progress: prints the event, problems on stderr; or its JSON line. */
 export function emit(event: RunEvent) {
+  if (jsonOut) return jsonOut(jsonLine(event));
   const out = render(event);
   if (event.type === "text") {
     process.stdout.write(out);
@@ -97,6 +147,6 @@ export function emit(event: RunEvent) {
   }
   if (midLine) process.stdout.write("\n");
   midLine = false;
-  const problem = (event.type === "message" && event.level !== "info") || (event.type === "build" && event.phase === "failed") || (event.type === "result" && !event.ok);
+  const problem = (event.type === "message" && event.level !== "info") || (event.type === "build" && event.phase === "failed") || (event.type === "result" && event.outcome === "failed");
   (problem ? console.error : console.log)(out);
 }
