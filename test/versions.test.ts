@@ -26,12 +26,25 @@ const cases: [string, string, boolean][] = [
   // a bare major line, and versions past .99
   [">=20", "22", true], ["^20.19.0 || ^22.12.0 || >=24", "23", false], [">=24.10 <26", "24", true], ["26.x", "26", true],
   [">=8.100", "8.100", true], ["^8.150", "8", true],
-  // nothing parses, nothing is allowed
-  ["not-a-version", "8.4", false], ["", "8.4", false],
+  // a partial version pads with zeros
+  [">22", "22", true], [">8.4", "8.4", true], ["~1.2", "1.9", true],
+  // more than three parts, and PEP 440 pre-releases without a dash
+  ["8.1.0.0", "8.1", true], [">=8.1.0.0", "8.0", false], [">=3.13.0rc1", "3.13", true], ["==3.13.0rc1", "3.14", false],
+  // a blank constraint allows anything; nothing parses, nothing is allowed
+  ["", "8.4", true], ["  ", "8.4", true], ["not-a-version", "8.4", false],
+];
+
+// npm reads a partial version as its whole line.
+const npmCases: [string, string, boolean][] = [
+  [">22", "22", false], [">22", "24", true], [">22.1", "22", true], [">=22", "22", true], ["<=22", "22", true], ["<=22", "23", false],
+  ["~1.2", "1.2", true], ["~1.2", "1.3", false], ["~1", "1.9", true], ["~1.2.3", "1.3", false], ["22", "22", true], ["", "22", true],
 ];
 
 test("allows: whether some release of a version line satisfies a constraint", () => {
   for (const [constraint, line, allowed] of cases) {
     assert.equal(allows(constraint, line), allowed, `${JSON.stringify(constraint)} on ${line}`);
+  }
+  for (const [constraint, line, allowed] of npmCases) {
+    assert.equal(allows(constraint, line, "npm"), allowed, `npm ${JSON.stringify(constraint)} on ${line}`);
   }
 });

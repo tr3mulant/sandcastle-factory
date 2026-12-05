@@ -224,7 +224,7 @@ async function failedRun(step: (root: string) => void) {
 }
 
 test("P2: the --fresh hint shows when the sandbox never started", async () => {
-  assert.match(await failedRun(() => {}), /The sandbox didn't start\. To rebuild the image from scratch:\n  npm run work -- acme\/widget-api 7 --fresh/);
+  assert.match(await failedRun(() => {}), /The sandbox didn't start\. If the error above is about the image, rebuild it from scratch:\n  npm run work -- acme\/widget-api 7 --fresh/);
 });
 
 test("P2: no --fresh hint when the sandbox started and the run failed later", async () => {
@@ -244,4 +244,22 @@ test("P3: --fresh pulls an image-only devcontainer's image before building it", 
   const calls = s.calls();
   assert.equal(calls[0], "docker pull debian:trixie");
   assert.match(calls[1], /^devcontainer build .*--no-cache/);
+});
+
+test("P3: a pull that fails twice says pull, not build, and no --fresh hint", async () => {
+  const s = setup({ ".devcontainer/devcontainer.json": JSON.stringify({ image: "debian:trixie" }) }, { env: { FAKE_FAIL: "2" } });
+  const error = await s.work("--fresh").then(() => assert.fail("work() should stop"), (e: Error) => e.message);
+  assert.ok(error.includes(`image pull failed twice for debian:trixie. Full output: ${join(s.clone, ".sandcastle/logs/pull-debian-trixie.log")}`), error);
+  assert.doesNotMatch(error, /--fresh/);
+});
+
+test("the devcontainer checkout skips the LFS smudge filter, which would use the user's credentials", async () => {
+  // A fake git-lfs as a smudge filter, recording whether git-lfs would have skipped smudging.
+  const s = setup({ ".devcontainer/devcontainer.json": devcontainerJson, ".gitattributes": "big.bin filter=fake\n", "big.bin": "pointer\n" }, {
+    env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "filter.fake.smudge", GIT_CONFIG_VALUE_0: "git-lfs smudge" },
+  });
+  const fake = join(dirname(s.root), "fake");
+  writeFileSync(join(dirname(s.root), "bin/git-lfs"), `#!/bin/sh\necho "\${GIT_LFS_SKIP_SMUDGE:-unset}" >> "${fake}/lfs"\ncat\n`, { mode: 0o755 });
+  await s.work();
+  assert.equal(readFileSync(join(fake, "lfs"), "utf8").trim().split("\n").at(-1), "1");
 });

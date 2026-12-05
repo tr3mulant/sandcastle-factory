@@ -44,7 +44,7 @@ export function detectNode({ read, exists }: Files, overridePath: string): Detec
   let node: string | undefined;
   if (declared === undefined || (file && /^(lts\/\*|node|latest|current|stable)$/.test(declared))) node = NODE_VERSIONS.at(-1);
   else if (file) node = NODE_VERSIONS.find((v) => declared.replace(/^v/, "").split(".")[0] === v);
-  else node = NODE_VERSIONS.find((v) => allows(declared, v));
+  else node = NODE_VERSIONS.find((v) => allows(declared, v, "npm"));
   if (!node) {
     return { stop: `no supported Node (${NODE_VERSIONS.join(", ")}) matches ${file ?? "engines.node"} "${declared}": ${toolchainOnly(overridePath)}`, install };
   }

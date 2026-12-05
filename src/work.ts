@@ -63,7 +63,6 @@ export async function work(args: readonly string[], env: Record<string, string |
 
   // The Target Repo's files as of origin/HEAD, so a stale or dirty working tree never matters.
   // Only a path that isn't in the tree is missing: any other failure stops the run.
-  const inRepo = (path: string) => path.startsWith(`${clonePath}/`) ? path.slice(clonePath.length + 1) : undefined;
   const gitRead = (file: string, gitArgs: string[]) => {
     try {
       return execFileSync("git", ["-C", clone, ...gitArgs], { encoding: "utf8", stdio: "pipe", maxBuffer: MAX_FILE });
@@ -76,22 +75,15 @@ export async function work(args: readonly string[], env: Record<string, string |
   const plan = stopOn(planRun(
     args,
     env,
-    (path) => {
-      const file = inRepo(path);
-      if (file === undefined) return read(path);
-      return has(file) ? gitRead(file, ["show", `origin/HEAD:${file}`]) : undefined;
-    },
-    (path) => {
-      const file = inRepo(path);
-      return file === undefined ? existsSync(at(path)) : has(file);
-    },
+    { read, exists: (path) => existsSync(at(path)) },
+    { read: (file) => (has(file) ? gitRead(file, ["show", `origin/HEAD:${file}`]) : undefined), exists: has },
   ));
   const { issue, fresh, freshCommand } = plan.target;
 
   // Docker's layer cache decides what rebuilds. One identical retry heals network glitches.
   // Output goes to a log beside Sandcastle's, never into memory; a second failure shows its end.
-  function build(image: string, command: string, buildArgs: string[], { input, hint }: { input?: string; hint?: string } = {}) {
-    const log = join(clone, ".sandcastle/logs", `build-${image.replace(/[:/]/g, "-")}.log`);
+  function build(image: string, command: string, buildArgs: string[], { input, hint, action = "build" }: { input?: string; hint?: string; action?: string } = {}) {
+    const log = join(clone, ".sandcastle/logs", `${action}-${image.replace(/[:/]/g, "-")}.log`);
     mkdirSync(dirname(log), { recursive: true });
     for (let attempt = 1; ; attempt++) {
       const fd = openSync(log, "w");
@@ -99,16 +91,16 @@ export async function work(args: readonly string[], env: Record<string, string |
       closeSync(fd);
       if (result.status === 0) return;
       if (attempt === 2) {
-        const tail = readFileSync(log, "utf8").trimEnd().split("\n").slice(-100).join("\n");
+        const tail = execFileSync("tail", ["-n", "100", log], { encoding: "utf8" }).trimEnd();
         throw new StopError([
           ...(tail ? [tail] : []),
           ...(result.error ? [String(result.error)] : []),
-          `image build failed twice for ${image}. Full output: ${log}`,
+          `image ${action} failed twice for ${image}. Full output: ${log}`,
           ...(hint ? [hint] : []),
-          `To rebuild from scratch:\n  ${freshCommand}`,
+          ...(fresh ? [] : [`To rebuild from scratch:\n  ${freshCommand}`]),
         ].join("\n"));
       }
-      console.error(`image build failed for ${image}, retrying once`);
+      console.error(`image ${action} failed for ${image}, retrying once`);
     }
   }
 
@@ -129,14 +121,15 @@ export async function work(args: readonly string[], env: Record<string, string |
     // archive, so export-ignored files are there too; a throwaway index leaves the clone's alone.
     // ponytail: skips submodules and LFS content; check them out properly if a devcontainer needs them
     const { pull } = plan.base.devcontainer;
-    if (pull) build(pull, "docker", ["pull", pull]);
+    if (pull) build(pull, "docker", ["pull", pull], { action: "pull" });
     const scratch = mkdtempSync(join(tmpdir(), "sandcastle-devcontainer-"));
     const workspace = join(scratch, "workspace");
     try {
       mkdirSync(workspace);
       execFileSync("git", ["-C", clone, `--work-tree=${workspace}`, "checkout", "origin/HEAD", "--", "."], {
         stdio: "pipe",
-        env: { ...env, GIT_INDEX_FILE: join(scratch, "index") },
+        // The smudge filter would fetch LFS content with the user's credentials, not the factory's.
+        env: { ...env, GIT_INDEX_FILE: join(scratch, "index"), GIT_LFS_SKIP_SMUDGE: "1" },
       });
       build(plan.base.devcontainer.image, devcontainer, [
         "build", "--workspace-folder", workspace, "--config", join(workspace, plan.base.devcontainer.config),
@@ -197,7 +190,10 @@ export async function work(args: readonly string[], env: Record<string, string |
     },
   }).catch((error) => {
     // Sandcastle's errors don't say whether the container came up, so the sandbox's own marker does.
-    if (!existsSync(at(plan.run.started.host))) console.error(`The sandbox didn't start. To rebuild the image from scratch:\n  ${freshCommand}`);
+    // It may not be the image (a branch conflict, Docker down), so the hint stays an "if".
+    if (!existsSync(at(plan.run.started.host)) && !fresh) {
+      console.error(`The sandbox didn't start. If the error above is about the image, rebuild it from scratch:\n  ${freshCommand}`);
+    }
     throw error;
   }).finally(() => {
     // Also after failed or blocked runs, so the next image keeps what this one was missing.

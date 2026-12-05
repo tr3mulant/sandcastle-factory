@@ -53,7 +53,7 @@ Protect the Target Repo's default branch so it only accepts PRs (admins included
 npm run work -- <owner>/<repo> <issue-number>
 ```
 
-Each run first updates itself: `git pull --ff-only` (so `main` of this repo is what runs; merging a PR is the deploy). When the pull changes `package-lock.json`, it runs `npm ci`. Then it:
+Each run first updates itself: `git pull --ff-only` (so `main` of this repo is what runs; merging a PR is the deploy). When `package-lock.json` is newer than the last successful install, it runs `npm ci`, so a failed install retries on the next run. Then it:
 
 - clones the Target Repo into `.repos/<owner>/<repo>` on first use, or fetches `origin` on later runs. The token is passed to git through a one-shot credential helper, so it never lands in the clone's `.git/config` or remote URL. `.sandcastle/` (Sandcastle's scratch folder) is added to the clone's `.git/info/exclude`.
 - builds `sandcastle:<owner>__<repo>` (lowercased) and prints which base it used (`using override Dockerfile`, `using devcontainer <path>`, or e.g. `detected: php 8.4, ext intl gd, composer`). Docker's layer cache decides what rebuilds, so a run with nothing changed takes a second or so. Claude Code and the plugin rebuild once a day (a `CACHE_DATE` build arg set to today sits just above their install); the toolchain layers stay cached. Build output goes to `.repos/<owner>/<repo>/.sandcastle/logs/build-<image>.log`. A failed build is retried once; a second failure stops the run, shows the log's last 100 lines and its path, and prints the `--fresh` command to run (and, with a Package List, the list's path, since `--fresh` never touches it).

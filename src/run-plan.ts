@@ -72,28 +72,25 @@ function parseJsonc(text: string): unknown {
 
 type Base = RunPlan["base"] & { dockerfile: string };
 
-// read() and exists() see the factory checkout; the Target Repo's files are under clonePath.
+// factory sees the factory checkout (Overrides); targetRepo sees the Target Repo's files.
 export function planRun(
   args: readonly string[],
   env: Record<string, string | undefined>,
-  read: Reader,
-  exists: Files["exists"] = (path) => read(path) !== undefined,
+  { read, exists }: Files,
+  targetRepo: Files,
 ): RunPlan | Stop {
   const target = parseTarget(args, env);
   if (isStop(target)) return target;
-  const { repo, issue, tag, clonePath } = target;
+  const { repo, issue, tag } = target;
   const overrides = `.overrides/${tag}`;
   const overridePath = `${overrides}/Dockerfile`;
   // Detection runs under every Base Image: its installs always apply, its stops only when it is the base.
-  const detected = STACK_PRIORITY.map((detect) => detect({
-    read: (file) => read(`${clonePath}/${file}`),
-    exists: (file) => exists(`${clonePath}/${file}`),
-  }, overridePath)).filter((d) => d !== undefined);
+  const detected = STACK_PRIORITY.map((detect) => detect(targetRepo, overridePath)).filter((d) => d !== undefined);
   const override = read(overridePath);
   const skipDevcontainer = exists(`${overrides}/skip-devcontainer`);
   const base: Base | Stop = override !== undefined
     ? { dockerfile: override, source: "using override Dockerfile" }
-    : (skipDevcontainer ? undefined : devcontainerBase(target, read)) ?? detectionBase(repo, overridePath, detected);
+    : (skipDevcontainer ? undefined : devcontainerBase(target, targetRepo.read)) ?? detectionBase(repo, overridePath, detected);
   if (isStop(base)) return base;
   const packageList = `${overrides}/packages`;
   const packages = parsePackageList(read(packageList) ?? "", packageList);
@@ -117,9 +114,9 @@ export function planRun(
 }
 
 // The Target Repo's first non-compose devcontainer, if any (compose devcontainers aren't supported).
-function devcontainerBase({ repo, tag, clonePath, fresh }: Target, read: Reader): Base | Stop | undefined {
+function devcontainerBase({ repo, tag, fresh }: Target, read: Reader): Base | Stop | undefined {
   for (const config of [".devcontainer/devcontainer.json", ".devcontainer.json"]) {
-    const text = read(`${clonePath}/${config}`);
+    const text = read(config);
     if (text === undefined) continue;
     let json: { dockerComposeFile?: unknown; image?: unknown; build?: unknown; features?: object };
     try {
