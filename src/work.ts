@@ -107,10 +107,10 @@ function pruneBranches(clone: string, repo: string, env: Record<string, string |
 }
 
 /**
- * After the run failed past the claim: hands the issue back to the Claim Gate and comments why on
- * it. Leaves the issue alone if its PR is open or it lost agent:working (the agent marked itself
- * blocked, or a human took over). Returns one line for the dev; if a step fails, the line still
- * names the failure and says what to finish by hand.
+ * After the run failed or stopped unfinished past the claim: hands the issue back to the Claim
+ * Gate and comments why on it. Leaves the issue alone if its PR is open or it lost agent:working
+ * (the agent marked itself blocked, or a human took over). Returns one line for the dev; if a step
+ * fails, the line still names the failure and says what to finish by hand.
  */
 function handBack(failure: RunFailure, { clone, repo, issue, branch, env }: { clone: string; repo: string; issue: string; branch: string; env: Record<string, string | undefined> }) {
   const resets = failure.kind === "usage-limit" ? failure.resets : undefined;
@@ -192,7 +192,8 @@ export async function work(args: readonly string[], env: Record<string, string |
   if (!readFileSync(exclude, { encoding: "utf8", flag: "a+" }).split("\n").includes(".sandcastle/")) {
     appendFileSync(exclude, "\n.sandcastle/\n"); // Sandcastle's scratch folder, ignored locally only
   }
-  pruneBranches(clone, repo, { ...env, GH_TOKEN: ghToken });
+  const ghEnv = { ...env, GH_TOKEN: ghToken };
+  pruneBranches(clone, repo, ghEnv);
 
   // The Target Repo's files as of origin/HEAD, so a stale or dirty working tree never matters.
   // Only a path that isn't in the tree is missing: any other failure stops the run.
@@ -360,7 +361,7 @@ export async function work(args: readonly string[], env: Record<string, string |
     if (existsSync(at(plan.run.claimed.host))) {
       const failure = runFailure(error);
       const exit = failure.kind === "usage-limit" ? { exitCode: 75, resetsAt: resetsAt(failure.resets, new Date()) } : {};
-      throw new StopError(handBack(failure, { clone, repo, issue, branch, env: { ...env, GH_TOKEN: ghToken } }), exit);
+      throw new StopError(handBack(failure, { clone, repo, issue, branch, env: ghEnv }), exit);
     }
     // Sandcastle's errors don't say whether the container came up, so the sandbox's own marker does.
     // It may not be the image (a branch conflict, Docker down), so the hint stays an "if".
@@ -384,10 +385,14 @@ export async function work(args: readonly string[], env: Record<string, string |
 
   let pr: string | undefined;
   try {
-    const newest = newestPr(repo, branch, { ...env, GH_TOKEN: ghToken });
+    const newest = newestPr(repo, branch, ghEnv);
     if (newest?.state === "OPEN") pr = newest.url;
   } catch (error) {
     emit({ type: "message", level: "warning", text: `can't look up the PR for ${branch}: ${(error as Error).message.trim()}` });
   }
-  return resultEvent(result, pr);
+  const event = resultEvent(result, pr);
+  if (event.ok) return event;
+  // Returned, so the claim hook succeeded: the agent stopped on its own before finishing.
+  const failure: RunFailure = { kind: "other", agent: true, reason: event.reason, dirty: Boolean(result.preservedWorktreePath) };
+  return { ...event, reason: handBack(failure, { clone, repo, issue, branch, env: ghEnv }) };
 }

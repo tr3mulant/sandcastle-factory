@@ -619,3 +619,56 @@ test("a gate refusal prints why the issue wasn't claimed", async () => {
   const out = await logged(() => assert.rejects(s.work(), (e: Error) => e instanceof StopError && e.message === "#7 not claimed"));
   assert.ok(out.log.includes("#7 not claimed: onSandboxReady failed: #7 is not labeled ready-for-agent, or is already assigned"), out.log.join("\n"));
 });
+
+// A claimed run that returns without throwing, with `signal` (default none): its result and the gh calls and comment.
+async function runReturned({ signal, issue, prs }: { signal?: string; issue?: object; prs?: object[] } = {}) {
+  const s = setup({ "composer.json": composerJson });
+  if (issue) writeFileSync(join(s.fake, "issue"), JSON.stringify(issue));
+  if (prs) {
+    mkdirSync(join(s.fake, "prs/agent"), { recursive: true });
+    writeFileSync(join(s.fake, "prs/agent/issue-7"), JSON.stringify(prs.map((pr) => ({ headRepositoryOwner: { login: "acme" }, ...pr }))));
+  }
+  s.deps.run = (async () => {
+    execFileSync("git", ["-C", s.clone, "branch", "agent/issue-7", "origin/HEAD"]);
+    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
+    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/issue-claimed"), "");
+    return { branch: "agent/issue-7", commits: [], logFilePath: "/host/l.log", ...(signal ? { completionSignal: signal } : {}) };
+  }) as unknown as Deps["run"];
+  let result;
+  await logged(async () => (result = await s.work()));
+  const ghCalls = existsSync(join(s.fake, "gh-calls")) ? s.faked("gh-calls").trim().split("\n") : [];
+  const comment = existsSync(join(s.fake, "comment")) ? s.faked("comment") : undefined;
+  return { result: result!, ghCalls, comment };
+}
+
+test("a run that stops without finishing hands the issue back, and its result is the hand-back line", async () => {
+  const r = await runReturned();
+  assert.ok(r.ghCalls.includes("issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent"), r.ghCalls.join("\n"));
+  assert.match(r.comment!, /^## Agent run failed$/m);
+  assert.match(r.comment!, /the agent stopped without finishing \(0 commits on agent\/issue-7\)/);
+  // The host log path stays out of the public comment, but the dev still gets it.
+  assert.doesNotMatch(r.comment!, /\/host\/l\.log/);
+  assert.deepEqual(r.result, {
+    type: "result", ok: false, log: "/host/l.log",
+    reason: "agent run failed. #7 handed back; no unpushed commits on agent/issue-7. Rerun: npm run work -- acme/widget-api 7",
+  });
+});
+
+test("a run that stops without a signal but with its PR open is done, and the issue stays claimed", async () => {
+  const r = await runReturned({ prs: [{ number: 9, url: "https://github.com/acme/widget-api/pull/9", state: "OPEN" }] });
+  assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue edit") || c.startsWith("issue comment")), []);
+  assert.equal(r.result.ok, true);
+});
+
+test("a run that stops without finishing after losing agent:working leaves the issue as is and still fails", async () => {
+  const r = await runReturned({ issue: { labels: [{ name: "ready-for-human" }] } });
+  assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue edit")), []);
+  assert.equal(r.result.ok, false);
+  assert.match(r.result.ok ? "" : r.result.reason, /#7 left as is \(no agent:working label\)/);
+});
+
+test("a run that signals completion never touches the issue", async () => {
+  const r = await runReturned({ signal: "<promise>COMPLETE</promise>" });
+  assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue ")), []);
+  assert.deepEqual(r.result, { type: "result", ok: true, branch: "agent/issue-7", commits: 0, log: "/host/l.log" });
+});
