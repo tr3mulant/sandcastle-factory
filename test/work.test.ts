@@ -39,6 +39,9 @@ prev=; for a; do if [ "$prev" = --head ]; then head=$a; fi; prev=$a; done
 cat "$FAKE_DIR/prs/$head" 2>/dev/null || echo "[]"
 `;
 
+// What Sandcastle's run() returns, as far as work() reads it.
+const RETURNED = { branch: "agent/issue-7", commits: [] };
+
 const composerJson = JSON.stringify({ require: { php: "^8.4" } });
 
 type Setup = { devcontainerCli?: boolean; env?: Record<string, string> };
@@ -72,7 +75,7 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
   const deps: Deps = {
     run: (async (options: RunOptions) => {
       runs.push(options);
-      return {};
+      return RETURNED;
     }) as unknown as Deps["run"],
     gitBaseUrl: `file://${dir}/remotes`,
     root,
@@ -118,7 +121,7 @@ test("a second run fetches instead of cloning, and merges the agent's packages i
   await s.work();
   s.deps.run = (async () => {
     writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/packages-added"), "libpng-dev\n");
-    return {};
+    return RETURNED;
   }) as unknown as Deps["run"];
   await s.work();
   assert.equal(readFileSync(join(s.root, ".overrides/acme__widget-api/packages"), "utf8"), "libpng-dev\n");
@@ -163,9 +166,20 @@ test("B2: a build printing over 1 MB still passes", async () => {
   assert.equal(s.runs.length, 1);
 });
 
+// A run whose build fails twice: its StopError message and its console.error output.
+async function failedBuild(s: ReturnType<typeof setup>, ...args: string[]) {
+  let stop = "";
+  const out = await logged(() => s.work(...args).then(() => assert.fail("work() should stop"), (e: Error) => {
+    assert.ok(e instanceof StopError, e.stack);
+    stop = e.message;
+  }));
+  return { stop, error: out.error.join("\n") };
+}
+
 test("B2: a build that fails twice shows its last 100 lines, its log and the --fresh command", async () => {
   const s = setup({ "composer.json": composerJson }, { env: { FAKE_LINES: "200", FAKE_FAIL: "2" } });
-  const error = await s.work().then(() => assert.fail("work() should stop"), (e: Error) => e.message);
+  const { stop, error } = await failedBuild(s);
+  assert.equal(stop, "image build failed twice for sandcastle:acme__widget-api");
   assert.ok(error.startsWith(`${tail100}\n`), error.slice(0, 300));
   const log = join(s.clone, ".sandcastle/logs/build-sandcastle-acme__widget-api.log");
   assert.ok(error.includes(log), error);
@@ -207,13 +221,14 @@ test("M3: a build that fails twice with a Package List names the list to edit", 
   const s = setup({ "composer.json": composerJson }, { env: { FAKE_FAIL: "2" } });
   mkdirSync(join(s.root, ".overrides/acme__widget-api"), { recursive: true });
   writeFileSync(join(s.root, ".overrides/acme__widget-api/packages"), "no-such-package\n");
-  await assert.rejects(s.work(), (e: Error) =>
-    e.message.includes(`If the failure is in the Package List layer, edit ${join(s.root, ".overrides/acme__widget-api/packages")}`));
+  const { error } = await failedBuild(s);
+  assert.ok(error.includes(`If the failure is in the Package List layer, edit ${join(s.root, ".overrides/acme__widget-api/packages")}`), error);
 });
 
 test("M3: without a Package List, a failed build doesn't mention one", async () => {
   const s = setup({ "composer.json": composerJson }, { env: { FAKE_FAIL: "2" } });
-  await assert.rejects(s.work(), (e: Error) => !e.message.includes("Package List"));
+  const { error } = await failedBuild(s);
+  assert.ok(!error.includes("Package List"), error);
 });
 
 test("M4: a devcontainer base with no devcontainer CLI installed stops with npm ci", async () => {
@@ -224,7 +239,7 @@ test("M4: a devcontainer base with no devcontainer CLI installed stops with npm 
 
 test("P2: a failed devcontainer build names the devcontainer's image", async () => {
   const s = setup({ ".devcontainer/devcontainer.json": devcontainerJson }, { env: { FAKE_FAIL: "2", FAKE_FAIL_TOOL: "devcontainer" } });
-  await assert.rejects(s.work(), /image build failed twice for sandcastle-base:acme__widget-api\./);
+  assert.match((await failedBuild(s)).error, /image build failed twice for sandcastle-base:acme__widget-api\./);
 });
 
 // The run's console.error lines while work() runs, with run rejecting after an optional step.
@@ -274,7 +289,7 @@ test("P3: --fresh pulls an image-only devcontainer's image before building it", 
 
 test("P3: a pull that fails twice says pull, not build, and no --fresh hint", async () => {
   const s = setup({ ".devcontainer/devcontainer.json": JSON.stringify({ image: "debian:trixie" }) }, { env: { FAKE_FAIL: "2" } });
-  const error = await s.work("--fresh").then(() => assert.fail("work() should stop"), (e: Error) => e.message);
+  const { error } = await failedBuild(s, "--fresh");
   assert.ok(error.includes(`image pull failed twice for debian:trixie. Full output: ${join(s.clone, ".sandcastle/logs/pull-debian-trixie.log")}`), error);
   assert.doesNotMatch(error, /--fresh/);
 });
@@ -330,7 +345,7 @@ test("a run deletes local agent/* branches whose newest PR is merged or closed, 
   let atRun: string[] = [];
   s.deps.run = (async () => {
     atRun = s.branches();
-    return {};
+    return RETURNED;
   }) as unknown as Deps["run"];
   const out = await logged(() => s.work());
   // The run's own issue 7 starts fresh from origin/HEAD: its closed branch is gone before Sandcastle runs.
@@ -530,4 +545,53 @@ test("a non-agent failure after the agent opened its PR leaves the issue claimed
   assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue edit")), []);
   assert.match(r.stop, /^run failed after claiming\. #7 left claimed \(PR #12 is open\).* Review PR #12\.$/);
   assert.match(r.comment!, /^Review PR #12\.$/m);
+});
+
+test("a run prints its build, claim and install, then relays the agent's tool calls but not raw lines", async () => {
+  const s = setup({ "package.json": "{}", "package-lock.json": "{}" });
+  s.deps.run = (async (options: RunOptions) => {
+    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
+    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/issue-claimed"), "");
+    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/install-failed"), "npm ci exited with status 1\n");
+    assert.equal(options.logging?.type, "file");
+    const send = options.logging.type === "file" ? options.logging.onAgentStreamEvent! : () => {};
+    const timestamp = new Date();
+    send({ type: "raw", line: '{"type":"system"}', iteration: 1, timestamp });
+    send({ type: "toolCall", name: "Bash", formattedArgs: "npm test", iteration: 1, timestamp });
+    return RETURNED;
+  }) as unknown as Deps["run"];
+  const out = await logged(() => s.work());
+  assert.deepEqual(out.log.filter((l) => !l.startsWith("detected")), [
+    "building image sandcastle:acme__widget-api (a first build can take a few minutes)",
+    "image ready: sandcastle:acme__widget-api",
+    "claimed #7",
+    "install failed, handed to the agent",
+    "▸ Bash: npm test",
+  ]);
+});
+
+test("Sandcastle logs to a file the factory names, beside the build logs", async () => {
+  const s = setup({ "composer.json": composerJson });
+  await logged(() => s.work());
+  const logging = s.runs[0].logging;
+  assert.equal(logging?.type === "file" && logging.path, join(s.clone, ".sandcastle/logs/agent-issue-7.log"));
+});
+
+test("a returned run's result names its open PR", async () => {
+  const s = setup({ "composer.json": composerJson });
+  mkdirSync(join(s.fake, "prs/agent"), { recursive: true });
+  writeFileSync(join(s.fake, "prs/agent/issue-7"), JSON.stringify([{ number: 9, url: "https://github.com/acme/widget-api/pull/9", state: "OPEN", headRepositoryOwner: { login: "acme" } }]));
+  let result;
+  await logged(async () => (result = await s.work()));
+  assert.deepEqual(result, { type: "result", ok: true, branch: "agent/issue-7", commits: 0, pr: "https://github.com/acme/widget-api/pull/9" });
+});
+
+test("a gate refusal prints why the issue wasn't claimed", async () => {
+  const s = setup({ "composer.json": composerJson });
+  s.deps.run = (async () => {
+    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
+    throw new Error("onSandboxReady failed: #7 is not labeled ready-for-agent, or is already assigned");
+  }) as unknown as Deps["run"];
+  const out = await logged(() => assert.rejects(s.work()));
+  assert.ok(out.log.includes("#7 not claimed: onSandboxReady failed: #7 is not labeled ready-for-agent, or is already assigned"), out.log.join("\n"));
 });

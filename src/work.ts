@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
+import { emit, resultEvent, type ResultEvent } from "./events.ts";
 import { runFailure, type RunFailure } from "./run-failure.ts";
 import { installHook, mergePackageList, planRun } from "./run-plan.ts";
 import { isStop, type Stop } from "./stop.ts";
@@ -57,10 +58,10 @@ function newestPr(repo: string, branch: string, env: Record<string, string | und
   // --head matches the branch name in forks too, so keep only PRs from the Target Repo itself.
   // ponytail: looks at the newest 20 PRs for the name; enough unless forks reuse it heavily
   const json = execFileSync("gh", [
-    "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "20", "--json", "number,state,headRefOid,headRepositoryOwner",
+    "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "20", "--json", "number,url,state,headRefOid,headRepositoryOwner",
   ], { encoding: "utf8", stdio: "pipe", env });
   // headRepositoryOwner is null when the PR's fork was deleted.
-  type Pr = { number: number; state: "OPEN" | "CLOSED" | "MERGED"; headRefOid: string; headRepositoryOwner: { login: string } | null };
+  type Pr = { number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; headRefOid: string; headRepositoryOwner: { login: string } | null };
   // gh lists newest first.
   return (JSON.parse(json) as Pr[]).find((p) => p.headRepositoryOwner?.login.toLowerCase() === owner);
 }
@@ -72,7 +73,7 @@ function newestPr(repo: string, branch: string, env: Record<string, string | und
  * on failure: cleanup never stops a run.
  */
 function pruneBranches(clone: string, repo: string, env: Record<string, string | undefined>) {
-  const warn = (what: string, error: unknown) => console.error(`warning: ${what}: ${(error as Error).message.trim()}`);
+  const warn = (what: string, error: unknown) => emit({ type: "message", level: "warning", text: `warning: ${what}: ${(error as Error).message.trim()}` });
   let refs: string;
   try {
     refs = execFileSync("git", ["-C", clone, "for-each-ref", "--format=%(refname:short) %(worktreepath)", "refs/heads/agent/"], { encoding: "utf8", stdio: "pipe" });
@@ -86,7 +87,7 @@ function pruneBranches(clone: string, repo: string, env: Record<string, string |
       const pr = newestPr(repo, branch, env);
       if (!pr || pr.state === "OPEN" || !onPr(clone, branch, pr.headRefOid)) continue;
       execFileSync("git", ["-C", clone, "branch", "-D", branch], { stdio: "pipe" });
-      console.log(`pruned ${branch} (PR #${pr.number} ${pr.state.toLowerCase()})`);
+      emit({ type: "message", level: "info", text: `pruned ${branch} (PR #${pr.number} ${pr.state.toLowerCase()})` });
     } catch (error) {
       warn(`can't look up the PR for ${branch} or delete it`, error);
     }
@@ -156,7 +157,8 @@ function stopOn<T extends object>(result: T | Stop): T {
   return result;
 }
 
-export async function work(args: readonly string[], env: Record<string, string | undefined>, deps: Deps) {
+/** Runs one issue and returns its `result` event; throws StopError when it fails in a way the dev can act on. */
+export async function work(args: readonly string[], env: Record<string, string | undefined>, deps: Deps): Promise<ResultEvent> {
   const { gitBaseUrl = "https://github.com", root = process.cwd() } = deps;
   const at = (path: string) => resolve(root, path);
   const read = (path: string) => {
@@ -202,25 +204,25 @@ export async function work(args: readonly string[], env: Record<string, string |
 
   // Docker's layer cache decides what rebuilds. One identical retry heals network glitches.
   // Output goes to a log beside Sandcastle's, never into memory; a second failure shows its end.
-  function build(image: string, command: string, buildArgs: string[], { input, hint, action = "build" }: { input?: string; hint?: string; action?: string } = {}) {
+  function build(image: string, command: string, buildArgs: string[], { input, hint, action = "build" }: { input?: string; hint?: string; action?: "build" | "pull" } = {}) {
     const log = join(clone, ".sandcastle/logs", `${action}-${image.replace(/[:/]/g, "-")}.log`);
     mkdirSync(dirname(log), { recursive: true });
+    emit({ type: "build", action, image, phase: "start" });
     for (let attempt = 1; ; attempt++) {
       const fd = openSync(log, "w");
       const result = spawnSync(command, buildArgs, { input, stdio: ["pipe", fd, fd], env });
       closeSync(fd);
-      if (result.status === 0) return;
+      if (result.status === 0) return emit({ type: "build", action, image, phase: "done" });
       if (attempt === 2) {
         const tail = execFileSync("tail", ["-n", "100", log], { encoding: "utf8" }).trimEnd();
-        throw new StopError([
-          ...(tail ? [tail] : []),
-          ...(result.error ? [String(result.error)] : []),
-          `image ${action} failed twice for ${image}. Full output: ${log}`,
-          ...(hint ? [hint] : []),
-          ...(fresh ? [] : [`To rebuild from scratch:\n  ${freshCommand}`]),
-        ].join("\n"));
+        emit({
+          type: "build", action, image, phase: "failed", log,
+          output: [tail, ...(result.error ? [String(result.error)] : [])].filter(Boolean).join("\n"),
+          hints: [...(hint ? [hint] : []), ...(fresh ? [] : [`To rebuild from scratch:\n  ${freshCommand}`])],
+        });
+        throw new StopError(`image ${action} failed twice for ${image}`);
       }
-      console.error(`image ${action} failed for ${image}, retrying once`);
+      emit({ type: "build", action, image, phase: "retry" });
     }
   }
 
@@ -232,7 +234,7 @@ export async function work(args: readonly string[], env: Record<string, string |
   mkdirSync(runDir, { recursive: true });
   writeFileSync(record, "");
 
-  console.log(plan.base.source);
+  emit({ type: "message", level: "info", text: plan.base.source });
   if (plan.base.devcontainer) {
     // Self-update pulls code, not dependencies: say so rather than report a failed build.
     const devcontainer = at("node_modules/.bin/devcontainer");
@@ -271,7 +273,22 @@ export async function work(args: readonly string[], env: Record<string, string |
     hint: plan.image.packages.length ? `If the failure is in the Package List layer, edit ${at(plan.image.packageList)}` : undefined,
   });
 
-  await deps.run({
+  // The Claim Gate's and install's outcomes, read from their markers once the hooks are done: at
+  // the agent's first event, or when the run ends without one.
+  let hooksReported = false;
+  const reportHooks = (error?: unknown) => {
+    if (hooksReported) return;
+    hooksReported = true;
+    if (!existsSync(at(plan.run.claimed.host))) {
+      // The gate (or the claim right after it) failed: the run's error says why.
+      if (error !== undefined && existsSync(at(plan.run.started.host))) emit({ type: "claim", issue, claimed: false, reason: runFailure(error).reason });
+      return;
+    }
+    emit({ type: "claim", issue, claimed: true });
+    if (plan.run.installCommands.length) emit({ type: "install", ok: !existsSync(at(plan.run.installFailed.host)) });
+  };
+
+  const result = await deps.run({
     name: `${repo}#${issue}`,
     cwd: clone,
     // Tokens are passed explicitly: Sandcastle only forwards variables named in the Target
@@ -283,6 +300,16 @@ export async function work(args: readonly string[], env: Record<string, string |
     }),
     agent: claudeCode("claude-opus-5-5", { env: { CLAUDE_CODE_OAUTH_TOKEN: plan.target.claudeToken } }),
     promptFile: PROMPT,
+    // A file, so the run keeps a log; its agent events also reach the console as plain lines.
+    logging: {
+      type: "file",
+      path: join(clone, ".sandcastle/logs", `${branch.replace("/", "-")}.log`),
+      onAgentStreamEvent: (event) => {
+        reportHooks();
+        if (event.type === "text") emit({ type: "text", text: event.message });
+        else if (event.type === "toolCall") emit({ type: "toolCall", name: event.name, args: event.formattedArgs });
+      },
+    },
     promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: plan.run.record.sandbox, INSTALL_FAILED: plan.run.installFailed.sandbox },
     maxIterations: 1,
     // The agent commits on this branch, pushes it and opens a PR. main is protected: PRs only.
@@ -310,6 +337,7 @@ export async function work(args: readonly string[], env: Record<string, string |
       },
     },
   }).catch((error) => {
+    reportHooks(error);
     // Only the marker tells this run's claim from another run's that this run's gate refused: the
     // error can't, since the install hook runs in parallel with the gate.
     // ponytail: the install hook runs Target Repo code that could touch the marker, so a refused run
@@ -321,19 +349,29 @@ export async function work(args: readonly string[], env: Record<string, string |
     // Sandcastle's errors don't say whether the container came up, so the sandbox's own marker does.
     // It may not be the image (a branch conflict, Docker down), so the hint stays an "if".
     if (!existsSync(at(plan.run.started.host)) && !fresh) {
-      console.error(`The sandbox didn't start. If the error above is about the image, rebuild it from scratch:\n  ${freshCommand}`);
+      emit({ type: "message", level: "error", text: `The sandbox didn't start. If the error above is about the image, rebuild it from scratch:\n  ${freshCommand}` });
     }
     throw error;
   }).finally(() => {
     // Also after failed or blocked runs, so the next image keeps what this one was missing.
     // The agent can replace the record with a symlink (to a host file, /dev/zero, ...): read only a regular file.
     const isFile = lstatSync(record, { throwIfNoEntry: false })?.isFile();
-    if (!isFile) console.error(`not merging ${record}: it isn't a regular file`);
+    if (!isFile) emit({ type: "message", level: "warning", text: `not merging ${record}: it isn't a regular file` });
     const merged = mergePackageList(read(plan.image.packageList) ?? "", isFile ? readFileSync(record, "utf8") : "");
-    for (const name of merged.rejected) console.error(`not added to Package List, not an apt package name: ${JSON.stringify(name)}`);
+    for (const name of merged.rejected) emit({ type: "message", level: "warning", text: `not added to Package List, not an apt package name: ${JSON.stringify(name)}` });
     if (merged.added.length) {
       writeFileSync(at(plan.image.packageList), merged.list);
-      console.log(`added to Package List: ${merged.added.join(" ")}`);
+      emit({ type: "message", level: "info", text: `added to Package List: ${merged.added.join(" ")}` });
     }
   });
+  reportHooks();
+
+  let pr: string | undefined;
+  try {
+    const newest = newestPr(repo, branch, { ...env, GH_TOKEN: ghToken });
+    if (newest?.state === "OPEN") pr = newest.url;
+  } catch (error) {
+    emit({ type: "message", level: "warning", text: `warning: can't look up the PR for ${branch}: ${(error as Error).message.trim()}` });
+  }
+  return resultEvent(result, pr);
 }
