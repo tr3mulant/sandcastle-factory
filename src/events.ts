@@ -43,10 +43,11 @@ const MAX_ARGS = 120;
  */
 export function resultEvent(result: Pick<RunResult, "branch" | "commits" | "completionSignal" | "logFilePath">, pr?: string): ResultEvent {
   const commits = result.commits.length;
+  const log = result.logFilePath ? { log: result.logFilePath } : {};
   if (!result.completionSignal && !pr) {
-    return { type: "result", ok: false, reason: `the agent stopped without finishing (${commits} commit${commits === 1 ? "" : "s"} on ${result.branch})`, ...(result.logFilePath ? { log: result.logFilePath } : {}) };
+    return { type: "result", ok: false, reason: `the agent stopped without finishing (${commits} commit${commits === 1 ? "" : "s"} on ${result.branch})`, ...log };
   }
-  return { type: "result", ok: true, branch: result.branch, commits, ...(pr ? { pr } : {}), ...(result.logFilePath ? { log: result.logFilePath } : {}) };
+  return { type: "result", ok: true, branch: result.branch, commits, ...(pr ? { pr } : {}), ...log };
 }
 
 /** The console text for an event. A `text` event is a chunk of the agent's prose, not a whole line. */
