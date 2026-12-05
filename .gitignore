@@ -4,3 +4,4 @@ node_modules/
 # and local secrets. Allow-list the ones the project owns.
 /.*
 !/.gitignore
+!/.github/
