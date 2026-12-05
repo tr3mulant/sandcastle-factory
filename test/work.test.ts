@@ -23,6 +23,13 @@ if [ "$n" = "\${FAKE_FAIL_TOOL:-docker}" ] && [ "$i" -le "\${FAKE_FAIL:-0}" ]; t
 exit 0
 `;
 
+// Prints the PRs in $FAKE_DIR/prs/<--head branch> (default none); FAKE_GH_FAIL=1 fails like no network.
+const FAKE_GH = `#!/bin/sh
+if [ -n "\${FAKE_GH_FAIL:-}" ]; then echo "fake gh failed" >&2; exit 1; fi
+prev=; for a; do if [ "$prev" = --head ]; then head=$a; fi; prev=$a; done
+cat "$FAKE_DIR/prs/$head" 2>/dev/null || echo "[]"
+`;
+
 const composerJson = JSON.stringify({ require: { php: "^8.4" } });
 
 type Setup = { devcontainerCli?: boolean; env?: Record<string, string> };
@@ -47,6 +54,7 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
   git("-C", source, "commit", "-q", "-m", "fixture");
   git("clone", "-q", "--bare", source, join(dir, "remotes/acme/widget-api.git"));
   writeFileSync(join(bin, "docker"), FAKE, { mode: 0o755 });
+  writeFileSync(join(bin, "gh"), FAKE_GH, { mode: 0o755 });
   if (devcontainerCli) {
     mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
     writeFileSync(join(root, "node_modules/.bin/devcontainer"), FAKE, { mode: 0o755 });
@@ -65,6 +73,7 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
   return {
     root,
     clone,
+    fake,
     runs,
     deps,
     work: (...args: string[]) => work(["acme/widget-api", "7", ...args], fullEnv, deps),
@@ -264,4 +273,92 @@ test("the devcontainer checkout skips the LFS smudge filter, which would use the
   writeFileSync(join(dirname(s.root), "bin/git-lfs"), `#!/bin/sh\necho "\${GIT_LFS_SKIP_SMUDGE:-unset}" >> "${fake}/lfs"\ncat\n`, { mode: 0o755 });
   await s.work();
   assert.equal(readFileSync(join(fake, "lfs"), "utf8").trim().split("\n").at(-1), "1");
+});
+
+// A clone that already has these local agent/* branches, each with these PRs (newest first).
+// A PR's head is in acme/widget-api itself unless it names another owner, and is the branch's tip.
+async function withBranches(prs: Record<string, object[]>, env: Record<string, string> = {}) {
+  const s = setup({ "composer.json": composerJson }, { env });
+  await s.work(); // clones; no agent/* branches yet, so no PR lookups
+  for (const [branch, list] of Object.entries(prs)) {
+    execFileSync("git", ["-C", s.clone, "branch", branch, "origin/HEAD"]);
+    const headRefOid = execFileSync("git", ["-C", s.clone, "rev-parse", branch], { encoding: "utf8" }).trim();
+    mkdirSync(dirname(join(s.fake, "prs", branch)), { recursive: true });
+    writeFileSync(join(s.fake, "prs", branch), JSON.stringify(list.map((pr) => ({ headRepositoryOwner: { login: "acme" }, headRefOid, ...pr }))));
+  }
+  const branches = () => execFileSync("git", ["-C", s.clone, "for-each-ref", "--format=%(refname:short)", "refs/heads/"], { encoding: "utf8" }).trim().split("\n");
+  return { ...s, branches };
+}
+
+// work()'s console output, by stream.
+async function logged(run: () => Promise<unknown>) {
+  const log = mock.method(console, "log", () => {});
+  const error = mock.method(console, "error", () => {});
+  try {
+    await run();
+    const lines = (m: typeof log) => m.mock.calls.map((c) => String(c.arguments[0]));
+    return { log: lines(log), error: lines(error) };
+  } finally {
+    log.mock.restore();
+    error.mock.restore();
+  }
+}
+
+test("a run deletes local agent/* branches whose newest PR is merged or closed, and only those", async () => {
+  const s = await withBranches({
+    "agent/issue-1": [{ number: 11, state: "MERGED" }],
+    "agent/issue-7": [{ number: 17, state: "CLOSED" }, { number: 12, state: "MERGED" }],
+    "agent/issue-3": [{ number: 13, state: "OPEN" }, { number: 10, state: "CLOSED" }],
+    "agent/issue-4": [],
+    "feature/x": [{ number: 15, state: "MERGED" }],
+  });
+  let atRun: string[] = [];
+  s.deps.run = (async () => {
+    atRun = s.branches();
+    return {};
+  }) as unknown as Deps["run"];
+  const out = await logged(() => s.work());
+  // The run's own issue 7 starts fresh from origin/HEAD: its closed branch is gone before Sandcastle runs.
+  assert.deepEqual(atRun, ["agent/issue-3", "agent/issue-4", "feature/x", "main"]);
+  assert.deepEqual(out.log.filter((l) => l.startsWith("pruned")), ["pruned agent/issue-1 (PR #11 merged)", "pruned agent/issue-7 (PR #17 closed)"]);
+});
+
+test("a finished agent/* branch checked out in a worktree is kept, silently", async () => {
+  const s = await withBranches({ "agent/issue-1": [{ number: 11, state: "MERGED" }] });
+  execFileSync("git", ["-C", s.clone, "worktree", "add", "-q", ".sandcastle/worktrees/w", "agent/issue-1"]);
+  const out = await logged(() => s.work());
+  assert.ok(s.branches().includes("agent/issue-1"));
+  assert.deepEqual([...out.log, ...out.error].filter((l) => l.includes("agent/issue-1")), []);
+});
+
+test("a failed PR lookup warns and the run carries on", async () => {
+  const s = await withBranches({ "agent/issue-1": [{ number: 11, state: "MERGED" }] }, { FAKE_GH_FAIL: "1" });
+  const out = await logged(() => s.work());
+  assert.equal(s.runs.length, 2);
+  assert.ok(s.branches().includes("agent/issue-1"));
+  assert.match(out.error.join("\n"), /can't look up the PR for agent\/issue-1/);
+});
+
+test("a closed PR from a fork with the same branch name doesn't count as the branch's PR", async () => {
+  const fork = { headRepositoryOwner: { login: "stranger" } };
+  const s = await withBranches({
+    "agent/issue-1": [{ number: 21, state: "CLOSED", ...fork }],
+    "agent/issue-2": [{ number: 22, state: "CLOSED", ...fork }, { number: 20, state: "OPEN" }],
+    // A deleted fork has no owner; it's skipped like any other fork.
+    "agent/issue-5": [{ number: 25, state: "OPEN", headRepositoryOwner: null }, { number: 24, state: "MERGED" }],
+  });
+  await logged(() => s.work());
+  assert.ok(s.branches().includes("agent/issue-1"));
+  assert.ok(s.branches().includes("agent/issue-2"));
+  assert.ok(!s.branches().includes("agent/issue-5"));
+});
+
+test("a finished agent/* branch with commits its PR never got is kept", async () => {
+  const s = await withBranches({ "agent/issue-1": [{ number: 11, state: "CLOSED" }] });
+  // A run that committed but was blocked, so never pushed.
+  const tip = execFileSync("git", ["-C", s.clone, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-p", "agent/issue-1", "-m", "unpushed", "agent/issue-1^{tree}"], { encoding: "utf8" }).trim();
+  execFileSync("git", ["-C", s.clone, "branch", "-f", "agent/issue-1", tip]);
+  const out = await logged(() => s.work());
+  assert.ok(s.branches().includes("agent/issue-1"));
+  assert.deepEqual([...out.log, ...out.error].filter((l) => l.includes("agent/issue-1")), []);
 });

@@ -37,6 +37,56 @@ const MAX_FILE = 64 * 1024 * 1024;
 
 const PROMPT = fileURLToPath(new URL("../prompts/work-issue.md", import.meta.url));
 
+/**
+ * True when every commit on `branch` is in the PR's head, so deleting the branch loses nothing.
+ * False when the branch has commits the PR never got, or the head commit isn't in the clone.
+ */
+function onPr(clone: string, branch: string, headRefOid: string): boolean {
+  try {
+    execFileSync("git", ["-C", clone, "merge-base", "--is-ancestor", branch, headRefOid], { stdio: "pipe" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Deletes the clone's local agent/* branches whose newest PR is merged or closed, so they don't
+ * pile up and a re-run branches fresh from origin/HEAD. Keeps open PRs, branches with no PR,
+ * branches with commits their PR never got, and branches checked out in a worktree. Only warns
+ * on failure: cleanup never stops a run.
+ */
+function pruneBranches(clone: string, repo: string, env: Record<string, string | undefined>) {
+  const warn = (what: string, error: unknown) => console.error(`warning: ${what}: ${(error as Error).message.trim()}`);
+  const owner = repo.split("/")[0]!.toLowerCase();
+  let refs: string;
+  try {
+    refs = execFileSync("git", ["-C", clone, "for-each-ref", "--format=%(refname:short) %(worktreepath)", "refs/heads/agent/"], { encoding: "utf8", stdio: "pipe" });
+  } catch (error) {
+    return warn("can't list agent/* branches", error);
+  }
+  for (const line of refs.split("\n")) {
+    const [branch, worktree] = line.split(" ");
+    if (!branch || worktree) continue;
+    try {
+      // --head matches the branch name in forks too, so keep only PRs from the Target Repo itself.
+      // ponytail: looks at the newest 20 PRs for the name; enough unless forks reuse it heavily
+      const json = execFileSync("gh", [
+        "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "20", "--json", "number,state,headRefOid,headRepositoryOwner",
+      ], { encoding: "utf8", stdio: "pipe", env });
+      // headRepositoryOwner is null when the PR's fork was deleted.
+      type Pr = { number: number; state: "OPEN" | "CLOSED" | "MERGED"; headRefOid: string; headRepositoryOwner: { login: string } | null };
+      // gh lists newest first.
+      const pr = (JSON.parse(json) as Pr[]).find((p) => p.headRepositoryOwner?.login.toLowerCase() === owner);
+      if (!pr || pr.state === "OPEN" || !onPr(clone, branch, pr.headRefOid)) continue;
+      execFileSync("git", ["-C", clone, "branch", "-D", branch], { stdio: "pipe" });
+      console.log(`pruned ${branch} (PR #${pr.number} ${pr.state.toLowerCase()})`);
+    } catch (error) {
+      warn(`can't look up the PR for ${branch} or delete it`, error);
+    }
+  }
+}
+
 function stopOn<T extends object>(result: T | Stop): T {
   if (isStop(result)) throw new StopError(result.stop);
   return result;
@@ -64,6 +114,7 @@ export async function work(args: readonly string[], env: Record<string, string |
   if (!readFileSync(exclude, { encoding: "utf8", flag: "a+" }).split("\n").includes(".sandcastle/")) {
     appendFileSync(exclude, "\n.sandcastle/\n"); // Sandcastle's scratch folder, ignored locally only
   }
+  pruneBranches(clone, repo, { ...env, GH_TOKEN: ghToken });
 
   // The Target Repo's files as of origin/HEAD, so a stale or dirty working tree never matters.
   // Only a path that isn't in the tree is missing: any other failure stops the run.
