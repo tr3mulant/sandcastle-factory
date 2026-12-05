@@ -419,14 +419,14 @@ async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, iss
     if (breakClone) rmSync(join(s.clone, ".git"), { recursive: true });
     throw fiberFailure(tag, message, fields);
   }) as unknown as Deps["run"];
-  let stop = "";
+  let stopError: StopError | undefined;
   const out = await logged(() => s.work().then(() => assert.fail("work() should stop"), (e: Error) => {
     assert.ok(e instanceof StopError, e.stack);
-    stop = e.message;
+    stopError = e;
   }));
   const ghCalls = existsSync(join(s.fake, "gh-calls")) ? s.faked("gh-calls").trim().split("\n") : [];
   const comment = existsSync(join(s.fake, "comment")) ? s.faked("comment") : undefined;
-  return { stop, error: out.error.join("\n"), ghCalls, comment };
+  return { stop: stopError!.message, exitCode: stopError!.exitCode, resetsAt: stopError!.resetsAt, error: out.error.join("\n"), ghCalls, comment };
 }
 
 test("a usage limit hands the issue back, comments, and stops with a short message", async () => {
@@ -463,6 +463,30 @@ test("a failed hand-back still shows the agent's failure and says to reset the i
   const r = await runFailed({ env: { FAKE_GH_FAIL_CMD: "issue edit" } });
   assert.match(r.stop, /^usage limit hit, resets 7am \(UTC\)\. Handing #7 back failed: .*fake gh failed/s);
   assert.match(r.stop, /Reset it by hand: unassign it, remove agent:working, add ready-for-agent\. Rerun after reset: npm run work -- acme\/widget-api 7$/);
+});
+
+test("a usage limit stops with exit code 75 and the reset's timestamp", async () => {
+  const r = await runFailed();
+  assert.equal(r.exitCode, 75);
+  assert.match(r.resetsAt!, /^\d{4}-\d{2}-\d{2}T07:00:00Z$/);
+});
+
+test("any other agent failure stops with exit code 1 and no reset", async () => {
+  const r = await runFailed({ message: "claude-code exited with code 1:\nAPI Error: 500" });
+  assert.equal(r.exitCode, 1);
+  assert.equal(r.resetsAt, undefined);
+});
+
+test("a usage limit exits 75 however the hand-back went", async () => {
+  for (const options of [{ env: { FAKE_GH_FAIL_CMD: "issue edit" } }, { env: { FAKE_GH_FAIL_CMD: "issue comment" } }, { prs: [{ number: 12, state: "OPEN" }] }]) {
+    assert.equal((await runFailed(options)).exitCode, 75, JSON.stringify(options));
+  }
+});
+
+test("a usage limit whose reset doesn't convert still exits 75, without a timestamp", async () => {
+  const r = await runFailed({ message: "claude-code exited with code 1:\nYou've hit your limit · resets Dec 6, 7am (UTC)" });
+  assert.equal(r.exitCode, 75);
+  assert.equal(r.resetsAt, undefined);
 });
 
 test("an agent failure without the claimed marker is rethrown and never touches the issue", async () => {
