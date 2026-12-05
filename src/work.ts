@@ -44,6 +44,7 @@ const PROMPT = fileURLToPath(new URL("../prompts/work-issue.md", import.meta.url
  */
 function pruneBranches(clone: string, repo: string, env: Record<string, string | undefined>) {
   const warn = (what: string, error: unknown) => console.error(`warning: ${what}: ${(error as Error).message.trim()}`);
+  const owner = repo.split("/")[0]!.toLowerCase();
   let refs: string;
   try {
     refs = execFileSync("git", ["-C", clone, "for-each-ref", "--format=%(refname:short) %(worktreepath)", "refs/heads/agent/"], { encoding: "utf8", stdio: "pipe" });
@@ -54,8 +55,14 @@ function pruneBranches(clone: string, repo: string, env: Record<string, string |
     const [branch, worktree] = line.split(" ");
     if (!branch || worktree) continue;
     try {
+      // --head matches the branch name in forks too, so keep only PRs from the Target Repo itself.
+      // ponytail: looks at the newest 20 PRs for the name; enough unless forks reuse it heavily
+      const json = execFileSync("gh", [
+        "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "20", "--json", "number,state,headRepositoryOwner",
+      ], { encoding: "utf8", stdio: "pipe", env });
+      type Pr = { number: number; state: "OPEN" | "CLOSED" | "MERGED"; headRepositoryOwner: { login: string } };
       // gh lists newest first.
-      const [pr] = JSON.parse(execFileSync("gh", ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "1", "--json", "number,state"], { encoding: "utf8", stdio: "pipe", env })) as { number: number; state: string }[];
+      const pr = (JSON.parse(json) as Pr[]).find((p) => p.headRepositoryOwner.login.toLowerCase() === owner);
       if (!pr || pr.state === "OPEN") continue;
       execFileSync("git", ["-C", clone, "branch", "-D", branch], { stdio: "pipe" });
       console.log(`pruned ${branch} (PR #${pr.number} ${pr.state.toLowerCase()})`);

@@ -276,13 +276,14 @@ test("the devcontainer checkout skips the LFS smudge filter, which would use the
 });
 
 // A clone that already has these local agent/* branches, each with these PRs (newest first).
+// A PR's head is in acme/widget-api itself unless it names another owner.
 async function withBranches(prs: Record<string, object[]>, env: Record<string, string> = {}) {
   const s = setup({ "composer.json": composerJson }, { env });
   await s.work(); // clones; no agent/* branches yet, so no PR lookups
   for (const [branch, list] of Object.entries(prs)) {
     execFileSync("git", ["-C", s.clone, "branch", branch, "origin/HEAD"]);
     mkdirSync(dirname(join(s.fake, "prs", branch)), { recursive: true });
-    writeFileSync(join(s.fake, "prs", branch), JSON.stringify(list));
+    writeFileSync(join(s.fake, "prs", branch), JSON.stringify(list.map((pr) => ({ headRepositoryOwner: { login: "acme" }, ...pr }))));
   }
   const branches = () => execFileSync("git", ["-C", s.clone, "for-each-ref", "--format=%(refname:short)", "refs/heads/"], { encoding: "utf8" }).trim().split("\n");
   return { ...s, branches };
@@ -335,4 +336,15 @@ test("a failed PR lookup warns and the run carries on", async () => {
   assert.equal(s.runs.length, 2);
   assert.ok(s.branches().includes("agent/issue-1"));
   assert.match(out.error.join("\n"), /can't look up the PR for agent\/issue-1/);
+});
+
+test("a closed PR from a fork with the same branch name doesn't count as the branch's PR", async () => {
+  const fork = { headRepositoryOwner: { login: "stranger" } };
+  const s = await withBranches({
+    "agent/issue-1": [{ number: 21, state: "CLOSED", ...fork }],
+    "agent/issue-2": [{ number: 22, state: "CLOSED", ...fork }, { number: 20, state: "OPEN" }],
+  });
+  await logged(() => s.work());
+  assert.ok(s.branches().includes("agent/issue-1"));
+  assert.ok(s.branches().includes("agent/issue-2"));
 });
