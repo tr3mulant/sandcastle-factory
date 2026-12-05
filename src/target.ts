@@ -1,21 +1,24 @@
 import type { Stop } from "./stop.ts";
 
-// Who and what one run is for: the Target Repo, its issue and the tokens to reach them.
+/** Who and what one run is for: the Target Repo, its issue and the tokens to reach them. */
 export type Target = {
   repo: string;
   issue: string;
-  // Lowercase <owner>__<repo>: the image tag and the Overrides folder name.
+
+  /** Lowercase <owner>__<repo>: the image tag and the Overrides folder name. */
   tag: string;
-  // Build with --pull --no-cache. The only refresh; Overrides, the clone and inputs stay as they are.
+
+  /** Build with --pull --no-cache. The only refresh; Overrides, the clone and inputs stay as they are. */
   fresh: boolean;
-  // Printed when the build fails twice or the sandbox won't start.
+
+  /** Printed when the build fails twice or the sandbox won't start. */
   freshCommand: string;
   ghToken: string;
   claudeToken: string;
   clonePath: string;
 };
 
-// The command line and tokens alone: enough to clone the Target Repo before planRun reads it.
+/** The command line and tokens alone: enough to clone the Target Repo before planRun reads it. */
 export function parseTarget(args: readonly string[], env: Record<string, string | undefined>): Target | Stop {
   const [repo = "", issue = "", ...rest] = args;
   const fresh = rest.length === 1 && rest[0] === "--fresh";

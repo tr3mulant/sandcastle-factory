@@ -2,7 +2,7 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RunOptions } from "@ai-hero/sandcastle";
@@ -35,6 +35,8 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
   const bin = join(dir, "bin");
   const source = join(dir, "source");
   for (const d of [root, fake, bin, source]) mkdirSync(d);
+  mkdirSync(join(root, "src"));
+  copyFileSync(new URL("../src/factory-layer.Dockerfile", import.meta.url), join(root, "src/factory-layer.Dockerfile"));
   for (const [file, text] of Object.entries(files)) {
     mkdirSync(dirname(join(source, file)), { recursive: true });
     writeFileSync(join(source, file), text);

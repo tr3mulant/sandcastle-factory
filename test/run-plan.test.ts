@@ -18,7 +18,10 @@ const nothing: Fixture = {};
 const usage = "usage: npm run work -- <owner>/<repo> <issue-number> [--fresh]";
 
 const files = (read: Reader = () => undefined) => ({ read, exists: (path: string) => read(path) !== undefined });
-const tryPlan = (args: string[], e: Record<string, string | undefined>, { factory, repo }: Fixture) => planRun(args, e, files(factory), files(repo));
+const FACTORY_LAYER = readFileSync(new URL("../src/factory-layer.Dockerfile", import.meta.url), "utf8");
+// Every factory checkout has the Factory Layer.
+const withLayer = (factory: Reader = () => undefined): Reader => (path) => (path === "src/factory-layer.Dockerfile" ? FACTORY_LAYER : factory(path));
+const tryPlan = (args: string[], e: Record<string, string | undefined>, { factory, repo }: Fixture) => planRun(args, e, files(withLayer(factory)), files(repo));
 
 function plan(args: string[], e: Record<string, string | undefined> = env, fixture: Fixture = withOverride) {
   const p = tryPlan(args, e, fixture);
@@ -507,6 +510,55 @@ test("the install hook never fails, runs every install, and leaves each failure'
 
 const { run } = plan(["acme/widget-api", "1"]);
 const RUN_RECORD = basename(run.record.sandbox);
+
+test("the generated Dockerfile is byte-for-byte what it was before the Factory Layer moved to its own file", () => {
+  const fixture: Fixture = { factory: (path) => ({ ".overrides/acme__widget-api/Dockerfile": "FROM debian:trixie-slim\n", ".overrides/acme__widget-api/packages": "ffmpeg\n" })[path] };
+  assert.equal(plan(["acme/widget-api", "1"], env, fixture).image.dockerfile, String.raw`FROM debian:trixie-slim
+
+
+USER root
+RUN command -v apt-get >/dev/null || { echo "the Base Image has no apt-get: only Debian/Ubuntu bases are supported" >&2; exit 1; }
+RUN apt-get update && apt-get install -y ca-certificates git curl jq unzip sudo \
+  && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
+  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
+  && apt-get update && apt-get install -y gh \
+  && rm -rf /var/lib/apt/lists/*
+
+# Sandcastle requires a non-root "agent" user whose UID/GID match the host user, so any user
+# the base already has on that UID (node, ubuntu, ...) makes way.
+ARG AGENT_UID=1000
+ARG AGENT_GID=1000
+RUN u=$(getent passwd "$AGENT_UID" | cut -d: -f1); if [ -n "$u" ]; then userdel "$u"; fi \
+  && groupadd -o -g "$AGENT_GID" agent \
+  && useradd -u "$AGENT_UID" -g "$AGENT_GID" -m -d /home/agent -s /bin/bash agent
+
+COPY --chmod=755 --from=factory add-package.sh /usr/local/bin/add-package
+# Sudo allows exactly this path; any arguments go to add-package, which validates them.
+RUN echo 'agent ALL=(root) NOPASSWD: /usr/local/bin/add-package' > /etc/sudoers.d/add-package \
+  && chmod 440 /etc/sudoers.d/add-package && visudo -c
+USER agent
+
+# Set to today by the run, so Claude Code and the plugins rebuild once a day; layers above stay cached.
+ARG CACHE_DATE
+RUN curl -fsSL https://claude.ai/install.sh | bash
+ENV PATH="/home/agent/.local/bin:$PATH"
+RUN (claude plugin marketplace add anthropics/claude-plugins-official || true) \
+  && claude plugin install mattpocock-skills@claude-plugins-official
+
+# Sandcastle mounts the repo at /home/agent/workspace at start.
+WORKDIR /home/agent
+ENTRYPOINT ["sleep", "infinity"]
+
+# Package List
+USER root
+RUN apt-get update && apt-get install -y ffmpeg && rm -rf /var/lib/apt/lists/*
+USER agent
+`);
+});
+
+test("stops when the factory checkout has no Factory Layer", () => {
+  assert.deepEqual(planRun(["acme/widget-api", "1"], env, files(overrideFile), files()), { stop: "src/factory-layer.Dockerfile is missing from the factory checkout" });
+});
 
 test("the Factory Layer installs add-package at the one path sudo allows", () => {
   const { dockerfile } = plan(["acme/widget-api", "1"]).image;

@@ -1,10 +1,10 @@
 import { allows } from "../versions.ts";
 import { type Detected, type Files, toolchainOnly } from "./stack.ts";
 
-// Official python images (versions still maintained), oldest first.
+/** Official python images (versions still maintained), oldest first. */
 const PYTHON_VERSIONS = ["3.11", "3.12", "3.13", "3.14", "3.15"];
 
-// First match wins. A pyproject.toml alone installs nothing.
+/** First match wins. A pyproject.toml alone installs nothing. */
 const PYTHON_LOCKFILES = [
   { file: "uv.lock", pm: "uv", install: "uv sync --frozen" },
   { file: "poetry.lock", pm: "poetry", install: "poetry install" },
