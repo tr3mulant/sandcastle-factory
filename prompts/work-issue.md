@@ -19,7 +19,17 @@ You are running unattended in a sandbox. Nobody can answer questions, so make re
 
 1. **Verify**: run the baseline checks again. Every check that passed in the baseline must pass now; fix any failure in a new commit. A check that was already failing in the baseline doesn't block you: note it in the PR.
 2. **Push** the branch: `git push --force-with-lease origin HEAD:refs/heads/agent/issue-{{ISSUE_NUMBER}}`. The lease replaces a branch left on GitHub by an earlier closed PR, and refuses if someone else pushed to it since the run started.
-3. **Open a PR** against the default branch with `gh pr create --head agent/issue-{{ISSUE_NUMBER}}`. Write the title and body with the `mattpocock-skills:pr` skill. The body must include `Closes #{{ISSUE_NUMBER}}`, how you verified the change, any checks that were already failing before your change, any decisions the reviewer should weigh in on, and a note that an agent opened it. Then run `cat {{PACKAGES_ADDED}}`: if it lists any packages, add a **System packages added** section naming them.
+3. **Open a PR** against the default branch with `gh pr create --head agent/issue-{{ISSUE_NUMBER}}`. Write the title and body with the `mattpocock-skills:pr` skill. The body must include `Closes #{{ISSUE_NUMBER}}`, how you verified the change, any checks that were already failing before your change, and any decisions the reviewer should weigh in on. Then run `cat {{PACKAGES_ADDED}}`: if it lists any packages, add a **System packages added** section naming them.
+
+## Signature
+
+Every issue comment and PR body you post starts with this Signature, verbatim (everything between the fences), then a blank line:
+
+~~~~markdown
+{{SIGNATURE}}
+~~~~
+
+The Signature is the post's only attribution: end the post on its content, with no footer or other line saying an agent or Claude wrote it.
 
 ## Rules
 

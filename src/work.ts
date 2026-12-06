@@ -24,7 +24,7 @@ export type Deps = {
   /** The factory checkout, holding .repos/, .overrides/, src/ and node_modules/. */
   root?: string;
 
-  /** --events mode: tidepool's daemon is the only one that hands the issue back, so the factory never does. */
+  /** --events mode: the Frontend is the only one that hands the issue back, so the factory never does. */
   events?: boolean;
 };
 
@@ -43,6 +43,9 @@ const MAX_FILE = 64 * 1024 * 1024;
 const PROMPT = fileURLToPath(new URL("../prompts/work-issue.md", import.meta.url));
 /** What the prompt tells the agent to print when it's done; it ends Sandcastle's loop. */
 const COMPLETION_SIGNAL = "<promise>COMPLETE</promise>";
+
+/** Heads every comment the factory's own code posts: automation, so not the agent's Signature. */
+const HARBOUR_LOG = "> [!NOTE]\n> 🌊 **[sandcastle-factory](https://github.com/tr3mulant/sandcastle-factory) harbour log**: automated notice, no agent aboard.";
 
 /**
  * True when every commit on `branch` is in the PR's head, so deleting the branch loses nothing.
@@ -155,6 +158,7 @@ function handBack(failure: RunFailure, { clone, repo, issue, branch, env }: { cl
 
   try {
     gh(env, ["issue", "comment", issue, "--repo", repo, "--body-file", "-"], [
+      HARBOUR_LOG,
       `## ${heading}`,
       ...(failure.reason ? ["```text\n" + failure.reason + "\n```"] : []),
       ...(resets ? [`Usage limit resets ${resets}.`] : []),
@@ -282,7 +286,7 @@ export async function work(args: readonly string[], env: Record<string, string |
 
   /**
    * The failed result of a run past the claim. With a usage limit it carries `resets`, and `resetsAt`
-   * when that converts. In --events mode the daemon hands the issue back, so the result keeps the plain
+   * when that converts. In --events mode the Frontend hands the issue back, so the result keeps the plain
    * reason and adds the kept work; otherwise the factory hands it back and the reason is its line.
    */
   function failedAfterClaim(failure: RunFailure, log: { log?: string } = {}): ResultEvent {
@@ -365,7 +369,7 @@ export async function work(args: readonly string[], env: Record<string, string |
           else if (event.type === "toolCall") emit({ type: "toolCall", name: event.name, args: event.formattedArgs });
         },
       },
-      promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: plan.run.record.sandbox, INSTALL_FAILED: plan.run.installFailed.sandbox },
+      promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: plan.run.record.sandbox, INSTALL_FAILED: plan.run.installFailed.sandbox, SIGNATURE: plan.target.signature },
       maxIterations: 1,
       completionSignal: COMPLETION_SIGNAL,
       // The agent commits on this branch, pushes it and opens a PR. main is protected: PRs only.
