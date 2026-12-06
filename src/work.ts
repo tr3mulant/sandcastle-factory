@@ -41,6 +41,8 @@ export const CREDENTIALS = [
 const MAX_FILE = 64 * 1024 * 1024;
 
 const PROMPT = fileURLToPath(new URL("../prompts/work-issue.md", import.meta.url));
+/** What the prompt tells the agent to print when it's done; it ends Sandcastle's loop. */
+const COMPLETION_SIGNAL = "<promise>COMPLETE</promise>";
 
 /**
  * True when every commit on `branch` is in the PR's head, so deleting the branch loses nothing.
@@ -355,12 +357,17 @@ export async function work(args: readonly string[], env: Record<string, string |
         path: join(clone, ".sandcastle/logs", `${branch.replace("/", "-")}.log`),
         onAgentStreamEvent: (event) => {
           reportInstall();
-          if (event.type === "text") emit({ type: "text", text: event.message });
+          if (event.type === "text") {
+            // The signal is for Sandcastle, not the dev.
+            const text = event.message.replaceAll(COMPLETION_SIGNAL, "");
+            if (text.trim()) emit({ type: "text", text });
+          }
           else if (event.type === "toolCall") emit({ type: "toolCall", name: event.name, args: event.formattedArgs });
         },
       },
       promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: plan.run.record.sandbox, INSTALL_FAILED: plan.run.installFailed.sandbox },
       maxIterations: 1,
+      completionSignal: COMPLETION_SIGNAL,
       // The agent commits on this branch, pushes it and opens a PR. main is protected: PRs only.
       // Sandcastle works in its own worktree, so the clone's working tree is never touched.
       branchStrategy: { type: "branch", branch, baseBranch: "origin/HEAD" },

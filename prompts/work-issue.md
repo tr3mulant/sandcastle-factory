@@ -27,7 +27,7 @@ You are running unattended in a sandbox. Nobody can answer questions, so make re
 - **System packages**: when a build or test needs a missing system library, install it with `sudo add-package <debian-package>...`. That is the only sudo command, and each package it installs is recorded in `{{PACKAGES_ADDED}}` for future images. Install language packages with the repo's own package manager.
 - Never push to the default branch, merge a PR, close an issue, or edit other issues or PRs. A human reviews and merges.
 - No commented-out code or TODO comments.
-- **If you are blocked** (missing context, a baseline-passing check you can't make pass again): don't push broken code. Run `cat {{PACKAGES_ADDED}}`, comment on #{{ISSUE_NUMBER}} with what's blocking you and any packages it lists, then run `gh issue edit {{ISSUE_NUMBER}} --remove-label agent:working --add-label ready-for-human`.
+- **If you are blocked** (missing context, a baseline-passing check you can't make pass again): don't push broken code. Run `cat {{PACKAGES_ADDED}}`, comment on #{{ISSUE_NUMBER}} with what's blocking you and any packages it lists, then run `gh issue edit {{ISSUE_NUMBER}} --remove-assignee @me --remove-label agent:working --add-label ready-for-human`.
 
 ## Done
 
