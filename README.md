@@ -68,7 +68,14 @@ To refresh the image, add `--fresh`. It's the only refresh: it builds with `--pu
 npm run work -- <owner>/<repo> <issue-number> --fresh
 ```
 
-For tidepool, add `--events`: stdout then carries only the run's events, one JSON object per line (`{type, ts, …}`), and everything else (git, warnings, Sandcastle's own lines) goes to stderr. The last line is `result`, whose `outcome` is `pr_opened` (an open PR from `agent/issue-<n>`), `blocked` (the issue is labelled `ready-for-human`) or `failed` (with a `reason`; the exit code is then non-zero). In this mode the factory never hands the issue back: tidepool does. A `failed` result past the claim adds `resets` (Claude's usage-limit reset, as Claude says it) and `kept` (the unpushed commits and uncommitted changes left behind) when there are any.
+Every issue comment and PR body the agent posts starts with its Signature, a GitHub alert naming who's at the helm:
+
+```markdown
+> [!NOTE]
+> ⚓ **[Sandcastle Captain](https://github.com/tr3mulant/sandcastle-factory) at the helm**: an AI agent wrote this, not a human.
+```
+
+Comments the factory's own code posts (the Hand-back's) start with a 🌊 header instead: `sandcastle-factory harbour log: automated notice, no agent aboard`. The rule: text an LLM wrote gets the Signature, text code wrote gets the 🌊 header, the developer's own words get nothing.
 
 What happens in the sandbox:
 
@@ -76,3 +83,14 @@ What happens in the sandbox:
 2. **Implement:** the agent runs `/mattpocock-skills:implement #<n>` (tdd, tests, code-review skill, commit).
 3. **Ship:** it reruns the repo's checks, pushes `agent/issue-<n>` and opens a PR (`Closes #<n>`) for a human to review and merge.
 4. **Blocked:** it comments on the issue and swaps `agent:working` → `ready-for-human` instead.
+
+### Frontend protocol
+
+Any Frontend (a program that drives the factory, such as [tidepool](https://github.com/tr3mulant/tidepool)) runs `npm run work -- <owner>/<repo> <issue-number>` with these inputs:
+
+- `--events`: stdout carries only the run's events, one JSON object per line (`{type, ts, …}`), and everything else (git, warnings, Sandcastle's own lines) goes to stderr.
+- `--signature <markdown>`: the Signature the agent starts its comments and PR bodies with, used verbatim (multi-line included), with or without `--events`. Without it, the run uses the Sandcastle Captain Signature above. An empty or whitespace-only value stops the run with a usage error before the Claim Gate.
+
+The output's last line is `result`, whose `outcome` is `pr_opened` (an open PR from `agent/issue-<n>`), `blocked` (the issue is labelled `ready-for-human`) or `failed` (with a `reason`; the exit code is then non-zero). A `failed` result past the claim adds `resets` (Claude's usage-limit reset, as Claude says it) and `kept` (the unpushed commits and uncommitted changes left behind) when there are any.
+
+Under `--events` the factory never does the Hand-back: the Frontend does.

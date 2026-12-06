@@ -45,5 +45,13 @@ The check on the host, before the image build, that lets an agent take an issue 
 _Avoid_: approval check, lock
 
 **Hand-back**:
-Undoing a claim after a run failed past the Claim Gate: unassigning the issue and swapping `agent:working` back to `ready-for-agent`, with a comment saying why, so the Claim Gate can take it again. Under `--events`, tidepool does it, not the factory.
+Undoing a claim after a run failed past the Claim Gate: unassigning the issue and swapping `agent:working` back to `ready-for-agent`, with a comment saying why, so the Claim Gate can take it again. Under `--events`, the Frontend does it, not the factory.
 _Avoid_: release, unclaim
+
+**Frontend**:
+A program that drives the factory through the frontend protocol (`--events`, `--signature` in; the event stream and its `result` line out), such as tidepool.
+_Avoid_: daemon, client
+
+**Signature**:
+The agent header every issue comment and PR body a run posts starts with, saying an AI agent wrote it; set with `--signature`. Text the factory's own code posts gets the 🌊 automated header instead.
+_Avoid_: footer, attribution

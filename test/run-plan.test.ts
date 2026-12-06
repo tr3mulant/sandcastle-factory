@@ -15,7 +15,7 @@ const overrideFile: Reader = (path) => (path === ".overrides/acme__widget-api/Do
 const withOverride: Fixture = { factory: overrideFile };
 const anyOverride: Fixture = { factory: (path) => (path.endsWith("/Dockerfile") ? overrideBase : undefined) };
 const nothing: Fixture = {};
-const usage = "usage: npm run work -- <owner>/<repo> <issue-number> [--fresh]";
+const usage = "usage: npm run work -- <owner>/<repo> <issue-number> [--fresh] [--signature <markdown>]";
 
 const files = (read: Reader = () => undefined) => ({ read, exists: (path: string) => read(path) !== undefined });
 const FACTORY_LAYER = readFileSync(new URL("../src/factory-layer.Dockerfile", import.meta.url), "utf8");
@@ -162,6 +162,27 @@ test("--fresh is accepted and marks the Run Plan fresh", () => {
   assert.equal(plan(["acme/widget-api", "1"]).target.fresh, false);
   assert.equal(plan(["acme/widget-api", "1", "--fresh"]).target.fresh, true);
   assert.deepEqual(tryPlan(["acme/widget-api", "1", "--stale"], env, anyOverride), { stop: usage });
+});
+
+test("without --signature, the Run Plan carries the Sandcastle Captain signature", () => {
+  assert.equal(
+    plan(["acme/widget-api", "1"]).target.signature,
+    "> [!NOTE]\n> ⚓ **[Sandcastle Captain](https://github.com/tr3mulant/sandcastle-factory) at the helm**: an AI agent wrote this, not a human.",
+  );
+});
+
+test("--signature sets the signature verbatim, multi-line included, beside --fresh in any order", () => {
+  const md = "> [!NOTE]\n> ⚓ **Someone else** at the helm";
+  assert.equal(plan(["acme/widget-api", "1", "--signature", md]).target.signature, md);
+  const p = plan(["acme/widget-api", "1", "--signature", md, "--fresh"]);
+  assert.deepEqual([p.target.signature, p.target.fresh], [md, true]);
+  assert.equal(plan(["acme/widget-api", "1", "--fresh", "--signature", md]).target.signature, md);
+});
+
+test("--signature with no value, an empty or a whitespace-only value is a usage error", () => {
+  for (const rest of [["--signature"], ["--signature", ""], ["--signature", " \n\t"], ["--signature", "a", "--signature", "b"], ["--fresh", "--fresh"]]) {
+    assert.deepEqual(tryPlan(["acme/widget-api", "1", ...rest], env, anyOverride), { stop: usage }, JSON.stringify(rest));
+  }
 });
 
 test("the Run Plan carries the filled-in --fresh command to print on failure", () => {
