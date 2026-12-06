@@ -180,7 +180,7 @@ test("--signature sets the signature verbatim, multi-line included, beside --fre
 });
 
 test("--signature with no value, an empty or a whitespace-only value is a usage error", () => {
-  for (const rest of [["--signature"], ["--signature", ""], ["--signature", " \n\t"], ["--signature", "a", "--signature", "b"], ["--fresh", "--fresh"]]) {
+  for (const rest of [["--signature"], ["--signature", ""], ["--signature", " \n\t"], ["--signature", "a", "--signature", "b"], ["--fresh", "--fresh"], ["--signature", "--fresh"], ["--signature="]]) {
     assert.deepEqual(tryPlan(["acme/widget-api", "1", ...rest], env, anyOverride), { stop: usage }, JSON.stringify(rest));
   }
 });

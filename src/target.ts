@@ -1,3 +1,4 @@
+import { parseArgs } from "node:util";
 import type { Stop } from "./stop.ts";
 
 /** The Signature when the caller passes no --signature. */
@@ -26,20 +27,21 @@ export type Target = {
 
 /** The command line and tokens alone: enough to clone the Target Repo before planRun reads it. */
 export function parseTarget(args: readonly string[], env: Record<string, string | undefined>): Target | Stop {
-  const [repo = "", issue = "", ...rest] = args;
-  // Each option at most once, in any order; --signature takes the next argument verbatim.
-  let fresh = false;
-  let signature: string | undefined;
-  let badOption = false;
-  for (let i = 0; i < rest.length; i++) {
-    if (rest[i] === "--fresh" && !fresh) fresh = true;
-    else if (rest[i] === "--signature" && signature === undefined && rest[i + 1]?.trim()) signature = rest[++i];
-    else badOption = true;
+  const usage = { stop: "usage: npm run work -- <owner>/<repo> <issue-number> [--fresh] [--signature <markdown>]" };
+  let parsed;
+  try {
+    // strict: unknown options, extra positionals and a flag as --signature's value all throw.
+    parsed = parseArgs({ args: [...args], allowPositionals: true, tokens: true, options: { fresh: { type: "boolean" }, signature: { type: "string" } } });
+  } catch {
+    return usage;
   }
+  const { values: { fresh = false, signature }, positionals: [repo = "", issue = "", ...extra], tokens } = parsed;
+  const names = tokens.flatMap((t) => (t.kind === "option" ? [t.name] : []));
+  const badOption = extra.length > 0 || new Set(names).size < names.length || (signature !== undefined && !signature.trim());
   // Both values end up in paths and shell commands, so allow only safe characters.
   const [, owner, name] = repo.match(/^([A-Za-z0-9][A-Za-z0-9-]*)\/([\w.-]+)$/) ?? [];
   if (!owner || !name || /^\.+$/.test(name) || !/^\d+$/.test(issue) || badOption) {
-    return { stop: "usage: npm run work -- <owner>/<repo> <issue-number> [--fresh] [--signature <markdown>]" };
+    return usage;
   }
   // GitHub owners can't contain "_", so the first "__" always marks the boundary.
   const joined = `${owner}__${name}`;

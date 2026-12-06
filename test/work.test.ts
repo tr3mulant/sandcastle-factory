@@ -118,7 +118,7 @@ test("a run clones the Target Repo, builds its image and starts Sandcastle", asy
     ISSUE_NUMBER: "7",
     PACKAGES_ADDED: "/home/agent/.factory-run/packages-added",
     INSTALL_FAILED: "/home/agent/.factory-run/install-failed",
-    SIGNATURE: "> [!NOTE]\n> ⚓ **[Sandcastle Captain](https://github.com/tr3mulant/sandcastle-factory) at the helm**: an AI agent wrote this, not a human.",
+    SIGNATURE: DEFAULT_SIGNATURE,
   });
   assert.match(String(options.promptFile), /\/prompts\/work-issue\.md$/);
   assert.deepEqual(options.branchStrategy, { type: "branch", branch: "agent/issue-7", baseBranch: "origin/HEAD" });
