@@ -599,7 +599,7 @@ test("a non-agent failure after the agent opened its PR leaves the issue claimed
   assert.match(r.comment!, /^Review PR #12\.$/m);
 });
 
-test("a run prints its build, claim and install, then relays the agent's tool calls but not raw lines", async () => {
+test("a run prints its build, claim and install, then relays the agent's tool calls and prose (minus the completion signal) but not raw lines", async () => {
   const s = setup({ "package.json": "{}", "package-lock.json": "{}" });
   s.deps.run = (async (options: RunOptions) => {
     writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
@@ -609,9 +609,13 @@ test("a run prints its build, claim and install, then relays the agent's tool ca
     const timestamp = new Date();
     send({ type: "raw", line: '{"type":"system"}', iteration: 1, timestamp });
     send({ type: "toolCall", name: "Bash", formattedArgs: "npm test", iteration: 1, timestamp });
+    send({ type: "text", message: "All done.\n\n<promise>COMPLETE</promise>", iteration: 1, timestamp });
+    send({ type: "text", message: "<promise>COMPLETE</promise>", iteration: 1, timestamp });
     return RETURNED;
   }) as unknown as Deps["run"];
-  const out = await logged(() => s.work());
+  const prose: string[] = [];
+  const write = mock.method(process.stdout, "write", (chunk: string) => prose.push(chunk) > 0);
+  const out = await logged(() => s.work()).finally(() => write.mock.restore());
   assert.deepEqual(out.log.filter((l) => !l.startsWith("detected")), [
     "claimed #7",
     "building image sandcastle:acme__widget-api (a first build can take a few minutes)",
@@ -619,6 +623,7 @@ test("a run prints its build, claim and install, then relays the agent's tool ca
     "install failed, handed to the agent",
     "▸ Bash: npm test",
   ]);
+  assert.equal(prose.join(""), "All done.\n\n");
 });
 
 test("Sandcastle logs to a file the factory names, beside the build logs", async () => {
