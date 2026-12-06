@@ -45,5 +45,13 @@ The check on the host, before the image build, that lets an agent take an issue 
 _Avoid_: approval check, lock
 
 **Hand-back**:
-Undoing a claim after a run failed past the Claim Gate: unassigning the issue and swapping `agent:working` back to `ready-for-agent`, with a comment saying why, so the Claim Gate can take it again. Under `--events`, tidepool does it, not the factory.
+Undoing a claim after a run failed past the Claim Gate: unassigning the issue and swapping `agent:working` back to `ready-for-agent`, with a comment saying why, so the Claim Gate can take it again. When a Frontend runs the factory, the Frontend does it, not the factory.
 _Avoid_: release, unclaim
+
+**Frontend**:
+A program that runs the factory for a dev and consumes its run events, such as tidepool.
+_Avoid_: client, UI, daemon
+
+**Frontend Protocol**:
+The versioned contract between the factory and a Frontend: what the Frontend passes in, what the factory reports back, and who does what.
+_Avoid_: events API, wire format
