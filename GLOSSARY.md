@@ -53,5 +53,9 @@ A program that drives the factory through the frontend protocol (`--events`, `--
 _Avoid_: daemon, client
 
 **Signature**:
-The agent header every issue comment and PR body a run posts starts with, saying an AI agent wrote it; set with `--signature`. Text the factory's own code posts gets the 🌊 automated header instead.
+The ⚓ header every issue comment and PR body the agent posts starts with, saying an AI agent wrote it. A Frontend sets it with `--signature`; the default names the Sandcastle Captain. Posts are signed by who wrote the text: an LLM gets the Signature, the factory's code gets the Harbour Log, the developer's own words get nothing.
 _Avoid_: footer, attribution
+
+**Harbour Log**:
+The fixed 🌊 header every comment the factory's own code posts (the Hand-back's) starts with, saying it is automated and no agent wrote it.
+_Avoid_: automated header, bot footer

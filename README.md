@@ -68,15 +68,6 @@ To refresh the image, add `--fresh`. It's the only refresh: it builds with `--pu
 npm run work -- <owner>/<repo> <issue-number> --fresh
 ```
 
-Every issue comment and PR body the agent posts starts with its Signature, a GitHub alert naming who's at the helm:
-
-```markdown
-> [!NOTE]
-> ⚓ **[Sandcastle Captain](https://github.com/tr3mulant/sandcastle-factory) at the helm**: an AI agent wrote this, not a human.
-```
-
-Comments the factory's own code posts (the Hand-back's) start with a 🌊 header instead: `sandcastle-factory harbour log: automated notice, no agent aboard`. The rule: text an LLM wrote gets the Signature, text code wrote gets the 🌊 header, the developer's own words get nothing.
-
 What happens in the sandbox:
 
 1. **Setup** (fixed step, before the agent): `gh auth setup-git` so git can push with the token. Alongside it, each detected Stack installs its dependencies (as listed under Detection).
@@ -89,7 +80,7 @@ What happens in the sandbox:
 Any Frontend (a program that drives the factory, such as [tidepool](https://github.com/tr3mulant/tidepool)) runs `npm run work -- <owner>/<repo> <issue-number>` with these inputs:
 
 - `--events`: stdout carries only the run's events, one JSON object per line (`{type, ts, …}`), and everything else (git, warnings, Sandcastle's own lines) goes to stderr.
-- `--signature <markdown>`: the Signature the agent starts its comments and PR bodies with, used verbatim (multi-line included), with or without `--events`. Without it, the run uses the Sandcastle Captain Signature above. An empty or whitespace-only value stops the run with a usage error before the Claim Gate.
+- `--signature <markdown>`: the [Signature](GLOSSARY.md) the agent starts its comments and PR bodies with, used verbatim (multi-line included), with or without `--events`. Without it, the run uses the Sandcastle Captain Signature. An empty or whitespace-only value stops the run with a usage error before the Claim Gate.
 
 The output's last line is `result`, whose `outcome` is `pr_opened` (an open PR from `agent/issue-<n>`), `blocked` (the issue is labelled `ready-for-human`) or `failed` (with a `reason`; the exit code is then non-zero). A `failed` result past the claim adds `resets` (Claude's usage-limit reset, as Claude says it) and `kept` (the unpushed commits and uncommitted changes left behind) when there are any.
 
