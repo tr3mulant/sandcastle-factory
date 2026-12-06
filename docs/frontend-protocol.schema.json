@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tr3mulant/sandcastle-factory/blob/main/docs/frontend-protocol.schema.json",
+  "title": "Frontend Protocol v1",
+  "description": "One stdout line of `npm run work -- … --events`. The first line is `version`, the last is `result`. See frontend-protocol.md.",
+  "oneOf": [
+    { "$ref": "#/$defs/version" },
+    { "$ref": "#/$defs/message" },
+    { "$ref": "#/$defs/build" },
+    { "$ref": "#/$defs/buildFailed" },
+    { "$ref": "#/$defs/claimed" },
+    { "$ref": "#/$defs/notClaimed" },
+    { "$ref": "#/$defs/install" },
+    { "$ref": "#/$defs/text" },
+    { "$ref": "#/$defs/toolCall" },
+    { "$ref": "#/$defs/prOpened" },
+    { "$ref": "#/$defs/blocked" },
+    { "$ref": "#/$defs/failed" }
+  ],
+  "$defs": {
+    "ts": {
+      "description": "When the factory emitted the line, ISO 8601 UTC.",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+    },
+    "action": { "enum": ["build", "pull"] },
+    "commits": { "description": "Commits on the branch.", "type": "integer", "minimum": 0 },
+    "log": { "description": "Host path of Sandcastle's log for the run.", "type": "string" },
+    "version": {
+      "description": "Always the first line, before any work. A Frontend rejects a `protocol` major it doesn't support.",
+      "type": "object",
+      "required": ["type", "ts", "protocol"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "version" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "protocol": { "const": 1 }
+      }
+    },
+    "message": {
+      "description": "A line for the dev: progress (`info`), a `warning`, or an `error`.",
+      "type": "object",
+      "required": ["type", "ts", "level", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "message" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "level": { "enum": ["info", "warning", "error"] },
+        "text": { "type": "string" }
+      }
+    },
+    "build": {
+      "description": "An image build or pull started, is being retried once, or is done.",
+      "type": "object",
+      "required": ["type", "ts", "action", "image", "phase"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "build" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "action": { "$ref": "#/$defs/action" },
+        "image": { "type": "string" },
+        "phase": { "enum": ["start", "retry", "done"] }
+      }
+    },
+    "buildFailed": {
+      "description": "An image build or pull failed twice. A `failed` result follows.",
+      "type": "object",
+      "required": ["type", "ts", "action", "image", "phase", "output", "log", "hints"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "build" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "action": { "$ref": "#/$defs/action" },
+        "image": { "type": "string" },
+        "phase": { "const": "failed" },
+        "output": { "description": "The end of the build's output, and why the command couldn't run if it couldn't.", "type": "string" },
+        "log": { "description": "Host path of the full build output.", "type": "string" },
+        "hints": { "description": "What the dev can do next.", "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "claimed": {
+      "description": "The Claim Gate let the issue through and the factory claimed it.",
+      "type": "object",
+      "required": ["type", "ts", "issue", "claimed"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "claim" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "issue": { "type": "string" },
+        "claimed": { "const": true }
+      }
+    },
+    "notClaimed": {
+      "description": "The Claim Gate refused the issue, or `gh` failed. A `failed` result follows.",
+      "type": "object",
+      "required": ["type", "ts", "issue", "claimed", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "claim" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "issue": { "type": "string" },
+        "claimed": { "const": false },
+        "reason": { "type": "string" }
+      }
+    },
+    "install": {
+      "description": "Whether the Target Repo's install commands succeeded in the sandbox.",
+      "type": "object",
+      "required": ["type", "ts", "ok"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "install" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "ok": { "type": "boolean" }
+      }
+    },
+    "text": {
+      "description": "A chunk of the agent's prose, not necessarily a whole line.",
+      "type": "object",
+      "required": ["type", "ts", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "text" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "text": { "type": "string" }
+      }
+    },
+    "toolCall": {
+      "description": "The agent called a tool.",
+      "type": "object",
+      "required": ["type", "ts", "name", "args"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "toolCall" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "name": { "type": "string" },
+        "args": { "type": "string" }
+      }
+    },
+    "prOpened": {
+      "description": "Last line: an open PR from the run's branch. Exit code 0.",
+      "type": "object",
+      "required": ["type", "ts", "outcome", "branch", "commits", "pr"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "result" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "outcome": { "const": "pr_opened" },
+        "branch": { "type": "string" },
+        "commits": { "$ref": "#/$defs/commits" },
+        "pr": { "description": "The PR's URL.", "type": "string" },
+        "log": { "$ref": "#/$defs/log" }
+      }
+    },
+    "blocked": {
+      "description": "Last line: the agent labelled the issue `ready-for-human`. Exit code 0.",
+      "type": "object",
+      "required": ["type", "ts", "outcome", "branch", "commits"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "result" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "outcome": { "const": "blocked" },
+        "branch": { "type": "string" },
+        "commits": { "$ref": "#/$defs/commits" },
+        "log": { "$ref": "#/$defs/log" }
+      }
+    },
+    "failed": {
+      "description": "Last line: the run failed. Exit code 75 when `resets` is set, else 1. Past the claim, the Frontend does the Hand-back.",
+      "type": "object",
+      "required": ["type", "ts", "outcome", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "result" },
+        "ts": { "$ref": "#/$defs/ts" },
+        "outcome": { "const": "failed" },
+        "reason": { "type": "string" },
+        "log": { "$ref": "#/$defs/log" },
+        "resets": { "description": "When Claude's usage limit resets, as Claude says it. Set only past the claim.", "type": "string" },
+        "resetsAt": { "description": "`resets` as ISO 8601 UTC, when it converts.", "type": "string" },
+        "kept": { "description": "The unpushed commits and uncommitted changes the run left, as one line.", "type": "string" }
+      }
+    }
+  }
+}

@@ -15,5 +15,4 @@ const result = await work(args.filter((a) => a !== "--events"), process.env, { r
   return { type: "result", outcome: "failed", reason: runFailure(error).reason };
 });
 emit(result);
-if (result.outcome === "failed" && result.resetsAt) console.error(`resets-at=${result.resetsAt}`);
 process.exitCode = exitCode(result);

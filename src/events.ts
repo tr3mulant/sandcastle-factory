@@ -1,10 +1,14 @@
 import type { RunResult } from "@ai-hero/sandcastle";
 
+/** The Frontend Protocol major the --events stream speaks: its first line, and the schema in docs/frontend-protocol.schema.json. */
+export const PROTOCOL = 1;
+
 /**
  * One thing a run reports, as plain JSON-serialisable data. `render` turns it into a console line,
- * `jsonLine` into a line of the --events stream.
+ * `jsonLine` into a line of the --events stream. docs/frontend-protocol.schema.json is the reference.
  */
 export type RunEvent =
+  | { type: "version"; protocol: number }
   | { type: "message"; level: "info" | "warning" | "error"; text: string }
   | { type: "build"; action: "build" | "pull"; image: string; phase: "start" | "retry" | "done" }
   | {
@@ -38,7 +42,7 @@ export type RunEvent =
       /** When Claude's usage limit resets, as Claude says it. Set only past the claim. */
       resets?: string;
 
-      /** `resets` as ISO 8601 UTC, when it converts: main prints it as `resets-at=`. */
+      /** `resets` as ISO 8601 UTC, when it converts: the console prints it as `resets-at=`. */
       resetsAt?: string;
 
       /** --events only: the unpushed commits and uncommitted changes the run left, as one line. */
@@ -89,6 +93,8 @@ export function jsonLine(event: RunEvent, ts = new Date()): string {
 /** The console text for an event. A `text` event is a chunk of the agent's prose, not a whole line. */
 export function render(event: RunEvent): string {
   switch (event.type) {
+    case "version":
+      return `Frontend Protocol v${event.protocol}`;
     case "message":
       return event.level === "warning" ? `warning: ${event.text}` : event.text;
     case "build":
@@ -115,7 +121,7 @@ export function render(event: RunEvent): string {
     }
     case "result":
       return event.outcome === "failed"
-        ? `failed: ${event.reason}${event.log ? `. Log: ${event.log}` : ""}`
+        ? `failed: ${event.reason}${event.log ? `. Log: ${event.log}` : ""}${event.resetsAt ? `\nresets-at=${event.resetsAt}` : ""}`
         : `done: ${event.outcome === "pr_opened" ? `PR ${event.pr}` : "no PR"} (${plural(event.commits, "commit")} on ${event.branch})`;
   }
 }
@@ -126,13 +132,19 @@ let midLine = false;
 /** Where --events mode writes its JSON lines: the real stdout. Unset in console mode. */
 let jsonOut: ((line: string) => void) | undefined;
 
+/** Sends every event from here on to `write` as a JSON line, starting with the `version` line; no `write` is console mode. */
+export function eventsTo(write?: (line: string) => void) {
+  jsonOut = write;
+  if (write) emit({ type: "version", protocol: PROTOCOL });
+}
+
 /**
- * Switches to --events mode: every event becomes a JSON line on stdout, and anything else this
- * process writes to stdout goes to stderr, so stdout holds nothing but events.
+ * Switches to --events mode: every event becomes a JSON line on stdout, `version` first, and anything
+ * else this process writes to stdout goes to stderr, so stdout holds nothing but events.
  */
 export function jsonEvents() {
   const stdout = process.stdout.write.bind(process.stdout);
-  jsonOut = (line) => stdout(`${line}\n`);
+  eventsTo((line) => stdout(`${line}\n`));
   process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
 }
 

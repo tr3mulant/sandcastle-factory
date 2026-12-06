@@ -6,10 +6,11 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RunOptions } from "@ai-hero/sandcastle";
-import { exitCode, type ResultEvent } from "../src/events.ts";
+import { eventsTo, exitCode, jsonLine, type ResultEvent } from "../src/events.ts";
 import { CREDENTIALS, type Deps, StopError, work } from "../src/work.ts";
 import { DEFAULT_SIGNATURE } from "../src/target.ts";
 import { fiberFailure } from "./fiber-failure.ts";
+import { assertProtocol } from "./protocol.ts";
 
 // Records each call's arguments, stdin, build context and --config check under $FAKE_DIR.
 // FAKE_LINES=N prints N lines; FAKE_FAIL=N makes the first N calls of FAKE_FAIL_TOOL (default docker) fail.
@@ -96,10 +97,24 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
     fake,
     runs,
     deps,
-    work: (...args: string[]) => work(["acme/widget-api", "7", ...args], fullEnv, deps),
+    work: (...args: string[]) => (deps.events ? asFrontendSees : (go: () => Promise<ResultEvent>) => go())(() => work(["acme/widget-api", "7", ...args], fullEnv, deps)),
     calls: () => readFileSync(join(fake, "calls"), "utf8").trim().split("\n"),
     faked: (file: string) => readFileSync(join(fake, file), "utf8"),
   };
+}
+
+/** Runs `go` with its events as JSON lines, then the result as main emits it, and checks every line against the Frontend Protocol schema. */
+async function asFrontendSees(go: () => Promise<ResultEvent>) {
+  const lines: string[] = [];
+  eventsTo((line) => lines.push(line));
+  try {
+    const result = await go();
+    lines.push(jsonLine(result));
+    assertProtocol(lines);
+    return result;
+  } finally {
+    eventsTo();
+  }
 }
 
 test("a run clones the Target Repo, builds its image and starts Sandcastle", async () => {

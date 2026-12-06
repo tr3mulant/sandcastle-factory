@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { jsonLine, render, resultEvent } from "../src/events.ts";
+import { jsonLine, PROTOCOL, render, resultEvent, type RunEvent } from "../src/events.ts";
+import { assertProtocol, schema, validLine } from "./protocol.ts";
 
 test("a tool call renders as one line naming the tool and its argument", () => {
   assert.equal(render({ type: "toolCall", name: "Bash", args: "composer test" }), "▸ Bash: composer test");
@@ -50,31 +51,83 @@ test("an event as a JSON line is its type, an ISO timestamp, then its payload", 
 const main = (...args: string[]) =>
   spawnSync(process.execPath, [new URL("../src/main.ts", import.meta.url).pathname, ...args], { encoding: "utf8", env: { PATH: process.env.PATH } });
 
-test("main with --events prints only JSON lines on stdout, ending with a failed result, and exits non-zero", () => {
+test("main with --events prints only JSON lines on stdout, version first and a failed result last, and exits non-zero", () => {
   const run = main("not a repo", "--events");
-  const lines = run.stdout.trimEnd().split("\n").map((l) => JSON.parse(l));
-  assert.equal(lines.length, 1, run.stdout);
-  assert.equal(lines[0].type, "result");
-  assert.equal(lines[0].outcome, "failed");
-  assert.match(lines[0].reason, /^usage:/);
+  const lines = run.stdout.trimEnd().split("\n");
+  assertProtocol(lines);
+  const [version, result] = lines.map((l) => JSON.parse(l));
+  assert.equal(lines.length, 2, run.stdout);
+  assert.equal(version.protocol, 1);
+  assert.equal(result.outcome, "failed");
+  assert.match(result.reason, /^usage:/);
   assert.equal(run.status, 1);
 });
 
-test("main without --events prints the failed result as a console line", () => {
+test("main without --events prints the failed result as a console line, and no version", () => {
   const run = main("not a repo");
   assert.equal(run.stdout, "");
   assert.match(run.stderr, /^failed: usage:/);
+  assert.doesNotMatch(run.stderr, /version|protocol/);
   assert.equal(run.status, 1);
 });
 
-test("in --events mode anything else written to stdout goes to stderr", () => {
-  const events = new URL("../src/events.ts", import.meta.url).pathname;
-  const run = spawnSync(process.execPath, ["--input-type=module", "-e", `
-    const { emit, jsonEvents } = await import(${JSON.stringify(events)});
-    jsonEvents();
-    console.log("Started");
-    emit({ type: "text", text: "hi" });
+/** Runs `code` in a fresh node with emit and jsonEvents from events.ts in scope. */
+const script = (code: string) =>
+  spawnSync(process.execPath, ["--input-type=module", "-e", `
+    const { emit, jsonEvents } = await import(${JSON.stringify(new URL("../src/events.ts", import.meta.url).pathname)});
+    ${code}
   `], { encoding: "utf8" });
+
+test("in --events mode anything else written to stdout goes to stderr", () => {
+  const run = script(`jsonEvents(); console.log("Started"); emit({ type: "text", text: "hi" });`);
   assert.equal(run.stderr, "Started\n");
-  assert.match(run.stdout, /^\{"type":"text","ts":"[^"]+","text":"hi"\}\n$/);
+  assert.match(run.stdout, /^\{"type":"version","ts":"[^"]+","protocol":1\}\n\{"type":"text","ts":"[^"]+","text":"hi"\}\n$/);
+});
+
+const limited = `{ type: "result", outcome: "failed", reason: "limit", resets: "7am (UTC)", resetsAt: "2026-12-06T07:00:00Z" }`;
+
+test("a usage-limit result prints resets-at= on stderr in console mode", () => {
+  const run = script(`emit(${limited});`);
+  assert.equal(run.stderr, "failed: limit\nresets-at=2026-12-06T07:00:00Z\n");
+});
+
+test("under --events a usage-limit result prints no resets-at= line: resetsAt is in the result", () => {
+  const run = script(`jsonEvents(); emit(${limited});`);
+  assert.equal(run.stderr, "");
+  assert.match(run.stdout.trimEnd().split("\n")[1], /"resetsAt":"2026-12-06T07:00:00Z"/);
+});
+
+test("the schema's version is PROTOCOL", () => {
+  assert.equal(PROTOCOL, 1);
+  assert.equal(schema.$defs.version.properties.protocol.const, PROTOCOL);
+  assert.equal(schema.title, `Frontend Protocol v${PROTOCOL}`);
+});
+
+test("every RunEvent variant, with all its optional fields, matches the schema", () => {
+  const events: RunEvent[] = [
+    { type: "version", protocol: PROTOCOL },
+    { type: "message", level: "warning", text: "w" },
+    { type: "build", action: "pull", image: "i", phase: "retry" },
+    { type: "build", action: "build", image: "i", phase: "failed", output: "o", log: "/l", hints: ["h"] },
+    { type: "claim", issue: "7", claimed: true },
+    { type: "claim", issue: "7", claimed: false, reason: "r" },
+    { type: "install", ok: false },
+    { type: "text", text: "t" },
+    { type: "toolCall", name: "Bash", args: "ls" },
+    { type: "result", outcome: "pr_opened", branch: "b", commits: 1, pr: "u", log: "/l" },
+    { type: "result", outcome: "blocked", branch: "b", commits: 0, log: "/l" },
+    { type: "result", outcome: "failed", reason: "r", log: "/l", resets: "7am", resetsAt: "2026-12-06T07:00:00Z", kept: "k" },
+  ];
+  for (const event of events) assert.ok(validLine(JSON.parse(jsonLine(event))), `${jsonLine(event)}\n${JSON.stringify(validLine.errors)}`);
+});
+
+test("an event missing a required field, with an unknown field, or with an unknown outcome fails the schema", () => {
+  const ts = "2026-12-06T07:00:00.000Z";
+  for (const bad of [
+    { type: "toolCall", ts, name: "Bash" },
+    { type: "version", protocol: 1 },
+    { type: "text", ts, text: "t", extra: 1 },
+    { type: "result", ts, outcome: "cancelled", reason: "r" },
+    { type: "version", ts, protocol: 2 },
+  ]) assert.equal(validLine(bad), false, JSON.stringify(bad));
 });
