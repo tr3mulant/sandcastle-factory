@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import type { RunOptions } from "@ai-hero/sandcastle";
 import { exitCode, type ResultEvent } from "../src/events.ts";
 import { CREDENTIALS, type Deps, StopError, work } from "../src/work.ts";
+import { DEFAULT_SIGNATURE } from "../src/target.ts";
 import { fiberFailure } from "./fiber-failure.ts";
 
 // Records each call's arguments, stdin, build context and --config check under $FAKE_DIR.
@@ -117,10 +118,29 @@ test("a run clones the Target Repo, builds its image and starts Sandcastle", asy
     ISSUE_NUMBER: "7",
     PACKAGES_ADDED: "/home/agent/.factory-run/packages-added",
     INSTALL_FAILED: "/home/agent/.factory-run/install-failed",
+    SIGNATURE: DEFAULT_SIGNATURE,
   });
   assert.match(String(options.promptFile), /\/prompts\/work-issue\.md$/);
   assert.deepEqual(options.branchStrategy, { type: "branch", branch: "agent/issue-7", baseBranch: "origin/HEAD" });
   assert.equal(options.sandbox.name, "docker");
+});
+
+test("the prompt gets --signature verbatim, or the default with --events alone, in either mode", async () => {
+  const md = "> [!NOTE]\n> ⚓ **Other Captain** at the helm";
+  for (const events of [false, true]) {
+    for (const [args, signature] of [[[], DEFAULT_SIGNATURE], [["--signature", md], md]] as const) {
+      const s = setup({ "composer.json": composerJson });
+      s.deps.events = events;
+      await logged(() => s.work(...args));
+      assert.equal(s.runs[0]!.promptArgs?.SIGNATURE, signature, JSON.stringify({ events, args }));
+    }
+  }
+});
+
+test("an empty --signature stops the run before the Claim Gate", async () => {
+  const s = setup({ "composer.json": composerJson });
+  await assert.rejects(s.work("--signature", " "), (e: Error) => e instanceof StopError && /^usage: /.test(e.message));
+  assert.ok(!existsSync(join(s.fake, "gh-calls")) || !/issue edit/.test(s.faked("gh-calls")));
 });
 
 test("a second run fetches instead of cloning, and merges the agent's packages into the Package List", async () => {
@@ -441,7 +461,7 @@ test("a usage limit hands the issue back, comments, and stops with a short messa
   assert.equal(r.stop, "usage limit hit, resets 7am (UTC). #7 handed back; 1 unpushed commit on agent/issue-7. Rerun after reset: npm run work -- acme/widget-api 7");
   // Unassigned and ready-for-agent without agent:working is exactly what the Claim Gate lets through.
   assert.ok(r.ghCalls.includes("issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent"), r.ghCalls.join("\n"));
-  assert.match(r.comment!, /^## Agent run failed$/m);
+  assert.ok(r.comment!.startsWith("> [!NOTE]\n> 🌊 **[sandcastle-factory](https://github.com/tr3mulant/sandcastle-factory) harbour log**: automated notice, no agent aboard.\n\n## Agent run failed\n"), r.comment);
   assert.match(r.comment!, /You've hit your 5-hour limit/);
   assert.match(r.comment!, /^Usage limit resets 7am \(UTC\)\.$/m);
   assert.match(r.comment!, /^#7 handed back; 1 unpushed commit on agent\/issue-7\. The next run continues from them\.$/m);
