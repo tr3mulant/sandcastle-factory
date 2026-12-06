@@ -8,7 +8,7 @@ export const PROTOCOL = 1;
  * `jsonLine` into a line of the --events stream. docs/frontend-protocol.schema.json is the reference.
  */
 export type RunEvent =
-  | { type: "version"; protocol: number }
+  | { type: "version"; protocol: typeof PROTOCOL }
   | { type: "message"; level: "info" | "warning" | "error"; text: string }
   | { type: "build"; action: "build" | "pull"; image: string; phase: "start" | "retry" | "done" }
   | {

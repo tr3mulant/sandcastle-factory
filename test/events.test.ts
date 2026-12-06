@@ -53,10 +53,9 @@ const main = (...args: string[]) =>
 
 test("main with --events prints only JSON lines on stdout, version first and a failed result last, and exits non-zero", () => {
   const run = main("not a repo", "--events");
-  const lines = run.stdout.trimEnd().split("\n");
-  assertProtocol(lines);
-  const [version, result] = lines.map((l) => JSON.parse(l));
-  assert.equal(lines.length, 2, run.stdout);
+  const events = assertProtocol(run.stdout.trimEnd().split("\n"));
+  assert.equal(events.length, 2, run.stdout);
+  const [version, result] = events;
   assert.equal(version.protocol, 1);
   assert.equal(result.outcome, "failed");
   assert.match(result.reason, /^usage:/);
@@ -84,44 +83,49 @@ test("in --events mode anything else written to stdout goes to stderr", () => {
   assert.match(run.stdout, /^\{"type":"version","ts":"[^"]+","protocol":1\}\n\{"type":"text","ts":"[^"]+","text":"hi"\}\n$/);
 });
 
-const limited = `{ type: "result", outcome: "failed", reason: "limit", resets: "7am (UTC)", resetsAt: "2026-12-06T07:00:00Z" }`;
+const usageLimit = `{ type: "result", outcome: "failed", reason: "limit", resets: "7am (UTC)", resetsAt: "2026-12-06T07:00:00Z" }`;
 
 test("a usage-limit result prints resets-at= on stderr in console mode", () => {
-  const run = script(`emit(${limited});`);
+  const run = script(`emit(${usageLimit});`);
   assert.equal(run.stderr, "failed: limit\nresets-at=2026-12-06T07:00:00Z\n");
 });
 
 test("under --events a usage-limit result prints no resets-at= line: resetsAt is in the result", () => {
-  const run = script(`jsonEvents(); emit(${limited});`);
+  const run = script(`jsonEvents(); emit(${usageLimit});`);
   assert.equal(run.stderr, "");
   assert.match(run.stdout.trimEnd().split("\n")[1], /"resetsAt":"2026-12-06T07:00:00Z"/);
 });
 
 test("the schema's version is PROTOCOL", () => {
-  assert.equal(PROTOCOL, 1);
   assert.equal(schema.$defs.version.properties.protocol.const, PROTOCOL);
   assert.equal(schema.title, `Frontend Protocol v${PROTOCOL}`);
 });
 
+const samples = [
+  { type: "version", protocol: PROTOCOL },
+  { type: "message", level: "warning", text: "w" },
+  { type: "build", action: "pull", image: "i", phase: "retry" },
+  { type: "build", action: "build", image: "i", phase: "failed", output: "o", log: "/l", hints: ["h"] },
+  { type: "claim", issue: "7", claimed: true },
+  { type: "claim", issue: "7", claimed: false, reason: "r" },
+  { type: "install", ok: false },
+  { type: "text", text: "t" },
+  { type: "toolCall", name: "Bash", args: "ls" },
+  { type: "result", outcome: "pr_opened", branch: "b", commits: 1, pr: "u", log: "/l" },
+  { type: "result", outcome: "blocked", branch: "b", commits: 0, log: "/l" },
+  { type: "result", outcome: "failed", reason: "r", log: "/l", resets: "7am", resetsAt: "2026-12-06T07:00:00Z", kept: "k" },
+] satisfies RunEvent[];
+
+/** The RunEvent variants no sample covers: typecheck fails until a new variant gets a sample, so the schema test sees it. */
+type Uncovered = RunEvent extends infer T ? (T extends RunEvent ? ([Extract<(typeof samples)[number], T>] extends [never] ? T : never) : never) : never;
+const everyVariant: [Uncovered] extends [never] ? true : Uncovered = true;
+
 test("every RunEvent variant, with all its optional fields, matches the schema", () => {
-  const events: RunEvent[] = [
-    { type: "version", protocol: PROTOCOL },
-    { type: "message", level: "warning", text: "w" },
-    { type: "build", action: "pull", image: "i", phase: "retry" },
-    { type: "build", action: "build", image: "i", phase: "failed", output: "o", log: "/l", hints: ["h"] },
-    { type: "claim", issue: "7", claimed: true },
-    { type: "claim", issue: "7", claimed: false, reason: "r" },
-    { type: "install", ok: false },
-    { type: "text", text: "t" },
-    { type: "toolCall", name: "Bash", args: "ls" },
-    { type: "result", outcome: "pr_opened", branch: "b", commits: 1, pr: "u", log: "/l" },
-    { type: "result", outcome: "blocked", branch: "b", commits: 0, log: "/l" },
-    { type: "result", outcome: "failed", reason: "r", log: "/l", resets: "7am", resetsAt: "2026-12-06T07:00:00Z", kept: "k" },
-  ];
-  for (const event of events) assert.ok(validLine(JSON.parse(jsonLine(event))), `${jsonLine(event)}\n${JSON.stringify(validLine.errors)}`);
+  assert.ok(everyVariant);
+  for (const event of samples) assert.ok(validLine(JSON.parse(jsonLine(event))), `${jsonLine(event)}\n${JSON.stringify(validLine.errors)}`);
 });
 
-test("an event missing a required field, with an unknown field, or with an unknown outcome fails the schema", () => {
+test("an event missing a required field, with an unknown field, an unknown outcome, another protocol or a non-ISO resetsAt fails the schema", () => {
   const ts = "2026-12-06T07:00:00.000Z";
   for (const bad of [
     { type: "toolCall", ts, name: "Bash" },
@@ -129,5 +133,6 @@ test("an event missing a required field, with an unknown field, or with an unkno
     { type: "text", ts, text: "t", extra: 1 },
     { type: "result", ts, outcome: "cancelled", reason: "r" },
     { type: "version", ts, protocol: 2 },
+    { type: "result", ts, outcome: "failed", reason: "r", resetsAt: "7am" },
   ]) assert.equal(validLine(bad), false, JSON.stringify(bad));
 });

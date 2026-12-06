@@ -97,7 +97,10 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
     fake,
     runs,
     deps,
-    work: (...args: string[]) => (deps.events ? asFrontendSees : (go: () => Promise<ResultEvent>) => go())(() => work(["acme/widget-api", "7", ...args], fullEnv, deps)),
+    work: (...args: string[]) => {
+      const go = () => work(["acme/widget-api", "7", ...args], fullEnv, deps);
+      return deps.events ? asFrontendSees(go) : go();
+    },
     calls: () => readFileSync(join(fake, "calls"), "utf8").trim().split("\n"),
     faked: (file: string) => readFileSync(join(fake, file), "utf8"),
   };

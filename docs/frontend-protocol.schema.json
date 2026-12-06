@@ -18,8 +18,8 @@
     { "$ref": "#/$defs/failed" }
   ],
   "$defs": {
-    "ts": {
-      "description": "When the factory emitted the line, ISO 8601 UTC.",
+    "utc": {
+      "description": "A time, ISO 8601 UTC.",
       "type": "string",
       "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
     },
@@ -33,7 +33,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "version" },
-        "ts": { "$ref": "#/$defs/ts" },
+        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
         "protocol": { "const": 1 }
       }
     },
@@ -44,7 +44,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "message" },
-        "ts": { "$ref": "#/$defs/ts" },
+        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
         "level": { "enum": ["info", "warning", "error"] },
         "text": { "type": "string" }
       }
@@ -56,7 +56,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "build" },
-        "ts": { "$ref": "#/$defs/ts" },
+        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
         "action": { "$ref": "#/$defs/action" },
         "image": { "type": "string" },
         "phase": { "enum": ["start", "retry", "done"] }
@@ -69,7 +69,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "build" },
-        "ts": { "$ref": "#/$defs/ts" },
+        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
         "action": { "$ref": "#/$defs/action" },
         "image": { "type": "string" },
         "phase": { "const": "failed" },
@@ -85,7 +85,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "claim" },
-        "ts": { "$ref": "#/$defs/ts" },
+        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
         "issue": { "type": "string" },
         "claimed": { "const": true }
       }
@@ -97,7 +97,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "claim" },
-        "ts": { "$ref": "#/$defs/ts" },
+        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
         "issue": { "type": "string" },
         "claimed": { "const": false },
         "reason": { "type": "string" }
@@ -110,7 +110,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "install" },
-        "ts": { "$ref": "#/$defs/ts" },
+        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
         "ok": { "type": "boolean" }
       }
     },
@@ -121,7 +121,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "text" },
-        "ts": { "$ref": "#/$defs/ts" },
+        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
         "text": { "type": "string" }
       }
     },
@@ -132,7 +132,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "toolCall" },
-        "ts": { "$ref": "#/$defs/ts" },
+        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
         "name": { "type": "string" },
         "args": { "type": "string" }
       }
@@ -144,7 +144,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "result" },
-        "ts": { "$ref": "#/$defs/ts" },
+        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
         "outcome": { "const": "pr_opened" },
         "branch": { "type": "string" },
         "commits": { "$ref": "#/$defs/commits" },
@@ -159,7 +159,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "result" },
-        "ts": { "$ref": "#/$defs/ts" },
+        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
         "outcome": { "const": "blocked" },
         "branch": { "type": "string" },
         "commits": { "$ref": "#/$defs/commits" },
@@ -173,12 +173,12 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "result" },
-        "ts": { "$ref": "#/$defs/ts" },
+        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
         "outcome": { "const": "failed" },
         "reason": { "type": "string" },
         "log": { "$ref": "#/$defs/log" },
         "resets": { "description": "When Claude's usage limit resets, as Claude says it. Set only past the claim.", "type": "string" },
-        "resetsAt": { "description": "`resets` as ISO 8601 UTC, when it converts.", "type": "string" },
+        "resetsAt": { "description": "`resets` as ISO 8601 UTC, when it converts.", "$ref": "#/$defs/utc" },
         "kept": { "description": "The unpushed commits and uncommitted changes the run left, as one line.", "type": "string" }
       }
     }
