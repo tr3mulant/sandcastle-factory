@@ -1,0 +1,76 @@
+# Frontend Protocol v1
+
+How a [Frontend](../GLOSSARY.md) (a program that runs the factory for a dev, such as [tidepool](https://github.com/tr3mulant/tidepool)) drives the factory. [`frontend-protocol.schema.json`](frontend-protocol.schema.json) is the reference for every stdout line. Why there's no version flag and only the latest major is served: [ADR 0001](adr/0001-frontend-protocol-version-declared-latest-only.md).
+
+## Entry point
+
+```
+npm run work -- <owner>/<repo> <issue-number> [--fresh] [--events] [--signature <text>]
+```
+
+- `--events`: stdout carries the protocol (below). Without it, the run prints console lines for a dev and nothing here applies.
+- `--fresh`: rebuild the image from scratch.
+- `--signature <text>`: the [Signature](../GLOSSARY.md) the agent starts its comments and PR bodies with, used verbatim (multi-line included). Without it, the run uses the Sandcastle Captain Signature. An empty or whitespace-only value fails the run with a usage error before the Claim Gate.
+
+## Environment
+
+- `CLAUDE_CODE_OAUTH_TOKEN`
+- `GH_TOKEN_<OWNER>__<REPO>` (owner and repo joined with `__`, uppercased, any other character turned into `_`) or `GH_TOKEN`. The per-repo token wins.
+
+Each comes from the factory's `.env` or the Frontend's environment.
+
+## Output
+
+Stdout is only JSON lines, one event per line: `{"type": …, "ts": <ISO 8601 UTC>, …payload}`.
+
+- The first line is always `{"type":"version","ts":…,"protocol":1}`, written before any work. The factory doesn't wait for the Frontend to accept it (see [Version check](#version-check)).
+- The last line is always `result`, with `outcome` one of:
+  - `pr_opened`: an open PR from `agent/issue-<n>` (`pr` is its URL);
+  - `blocked`: the agent labelled the issue `ready-for-human`;
+  - `failed`: with a `reason`. Past the claim it adds `resets` and `resetsAt` (Claude's usage-limit reset) and `kept` (the unpushed commits and uncommitted changes left behind) when there are any.
+
+Between them come `message`, `build`, `claim`, `install`, `text` and `toolCall` events. The schema lists each one's fields.
+
+Stderr is a log for the dev: git, npm, Sandcastle and the factory's own lines, as free text. A Frontend may show or save it and must never parse it: its wording can change in any release without a major bump. Everything a Frontend acts on is on stdout.
+
+## Version check
+
+The Frontend reads the first line before anything else:
+
+1. A `version` line with a major it supports: read on.
+2. A `version` line with any other major: reject. Kill the process (SIGTERM) at once, read nothing more, and tell the dev the factory and the Frontend speak different majors, naming both.
+3. Anything else (not JSON, another `type`, or no line before the stream ends): see [Failures](#failures).
+
+The factory carries on while the Frontend reads the line: it clones or fetches the Target Repo and cleans up old branches, then runs the Claim Gate. A prompt kill lands seconds before the claim. If a slow one doesn't, the issue is left claimed (`agent:working`, assigned to the token's owner) and the stream can't be trusted to say so, so on a rejection the Frontend tells the dev to check the issue.
+
+## Exit codes
+
+| Code | When                                            |
+| ---- | ----------------------------------------------- |
+| 0    | `pr_opened` or `blocked`                        |
+| 75   | `failed` on Claude's usage limit (`resets` set) |
+| 1    | any other `failed`                              |
+
+The `result` line is what happened; the exit code matches it. Without a `result` line, the exit code (1 included, or death by a signal) only says the factory didn't finish: see [Failures](#failures).
+
+## Failures
+
+| The Frontend sees                                                          | It means                                                                                                                                                                                                 | The Frontend                                                                                                         |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `result` `failed`, no `claim` with `claimed: true` before it               | The run stopped before the claim: a usage error, the Claim Gate refused (a `claim` with `claimed: false` says why), or `gh` or git failed. Nothing changed on the issue.                                   | Shows `reason`.                                                                                                      |
+| `claim` with `claimed: true`, then `result` `failed`                       | The run failed past the claim. The issue is still claimed.                                                                                                                                               | Does the Hand-back and shows `reason`. `kept` is work a rerun continues from; `resetsAt` is when a rerun can succeed. |
+| `message` with `level: "error"`                                            | Something went wrong; a `result` still follows.                                                                                                                                                          | Shows it. Acts on the `result`, not on this.                                                                         |
+| No stdout at all, non-zero exit                                            | The factory never started: `work.sh`'s self-update (`git pull`, `npm ci`) failed, a tool or `.env` is missing, or the code failed to load. Nothing changed on GitHub.                                       | Shows stderr to the dev.                                                                                             |
+| A first line that isn't a `version` line                                   | A factory from before v1, or a broken one.                                                                                                                                                               | Rejects it as in [Version check](#version-check).                                                                    |
+| The stream ends without `result`, or a line that isn't a JSON object with a string `type` | The factory died mid-run (killed, out of memory) or has a bug. What it did is unknown.                                                                                                       | Kills the process if it's still running, then checks the issue: an open PR from `agent/issue-<n>` means the run got that far, so it leaves the claim; else, if the issue is claimed, it does the Hand-back. |
+
+## Responsibilities
+
+The factory claims the issue through the Claim Gate. Under `--events` it never does the Hand-back: when a run fails past the claim, the Frontend does (see [Failures](#failures)).
+
+## Compatibility rules
+
+- Additive changes keep the major: a new event type, or a new optional field.
+- A Frontend must ignore event types and fields it doesn't recognise.
+- A breaking change bumps the major: a new `result.outcome` value, a new exit code, or renaming, removing or changing the meaning of anything.
+- A Frontend must reject a `protocol` major it doesn't support. The factory's self-update can move it to a new major between two runs.

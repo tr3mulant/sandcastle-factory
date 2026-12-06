@@ -77,11 +77,4 @@ What happens in the sandbox:
 
 ### Frontend protocol
 
-Any Frontend (a program that drives the factory, such as [tidepool](https://github.com/tr3mulant/tidepool)) runs `npm run work -- <owner>/<repo> <issue-number>` with these inputs:
-
-- `--events`: stdout carries only the run's events, one JSON object per line (`{type, ts, …}`), and everything else (git, warnings, Sandcastle's own lines) goes to stderr.
-- `--signature <markdown>`: the [Signature](GLOSSARY.md) the agent starts its comments and PR bodies with, used verbatim (multi-line included), with or without `--events`. Without it, the run uses the Sandcastle Captain Signature. An empty or whitespace-only value stops the run with a usage error before the Claim Gate.
-
-The output's last line is `result`, whose `outcome` is `pr_opened` (an open PR from `agent/issue-<n>`), `blocked` (the issue is labelled `ready-for-human`) or `failed` (with a `reason`; the exit code is then non-zero). A `failed` result past the claim adds `resets` (Claude's usage-limit reset, as Claude says it) and `kept` (the unpushed commits and uncommitted changes left behind) when there are any.
-
-Under `--events` the factory never does the Hand-back: the Frontend does.
+A Frontend (a program that drives the factory, such as [tidepool](https://github.com/tr3mulant/tidepool)) runs it with `--events` and reads a versioned JSON-line stream. Inputs, output, exit codes, who does the Hand-back and the compatibility rules: [docs/frontend-protocol.md](docs/frontend-protocol.md).

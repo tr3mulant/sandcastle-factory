@@ -177,6 +177,16 @@ function stopOn<T extends object>(result: T | Stop): T {
   return result;
 }
 
+/** A run's `result` event, whatever happened: a StopError or any other error becomes a failed result. Every run ends with exactly one. */
+export function resultOf(run: Promise<ResultEvent>): Promise<ResultEvent> {
+  return run.catch((error): ResultEvent => {
+    if (error instanceof StopError) return { type: "result", outcome: "failed", reason: error.message };
+    // Unexpected: the whole error for the dev, then its trimmed reason as the result.
+    emit({ type: "message", level: "error", text: error instanceof Error && error.stack ? error.stack : String(error) });
+    return { type: "result", outcome: "failed", reason: runFailure(error).reason };
+  });
+}
+
 /** Runs one issue and returns its `result` event, failed ones past the claim included; throws StopError when it stops before the claim. */
 export async function work(args: readonly string[], env: Record<string, string | undefined>, deps: Deps): Promise<ResultEvent> {
   const { gitBaseUrl = "https://github.com", root = process.cwd() } = deps;

@@ -6,10 +6,11 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RunOptions } from "@ai-hero/sandcastle";
-import { exitCode, type ResultEvent } from "../src/events.ts";
-import { CREDENTIALS, type Deps, StopError, work } from "../src/work.ts";
+import { eventsTo, exitCode, jsonLine, type ResultEvent } from "../src/events.ts";
+import { CREDENTIALS, type Deps, resultOf, StopError, work } from "../src/work.ts";
 import { DEFAULT_SIGNATURE } from "../src/target.ts";
 import { fiberFailure } from "./fiber-failure.ts";
+import { assertProtocol } from "./protocol.ts";
 
 // Records each call's arguments, stdin, build context and --config check under $FAKE_DIR.
 // FAKE_LINES=N prints N lines; FAKE_FAIL=N makes the first N calls of FAKE_FAIL_TOOL (default docker) fail.
@@ -90,16 +91,37 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
   };
   const fullEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_DIR: fake, CLAUDE_CODE_OAUTH_TOKEN: "c", GH_TOKEN: "g", ...env };
   const clone = join(root, ".repos/acme/widget-api");
+  const lines: string[] = [];
   return {
     root,
     clone,
     fake,
     runs,
     deps,
-    work: (...args: string[]) => work(["acme/widget-api", "7", ...args], fullEnv, deps),
+    work: (...args: string[]) => {
+      const go = () => work(["acme/widget-api", "7", ...args], fullEnv, deps);
+      return deps.events ? asFrontendSees(go, lines) : go();
+    },
+
+    /** Under --events, the stdout lines of the last run. */
+    lines,
     calls: () => readFileSync(join(fake, "calls"), "utf8").trim().split("\n"),
     faked: (file: string) => readFileSync(join(fake, file), "utf8"),
   };
+}
+
+/** Runs `go` as main does under --events: its events as JSON lines into `lines`, then its result (a throw included), and checks every line against the Frontend Protocol schema. */
+async function asFrontendSees(go: () => Promise<ResultEvent>, lines: string[]) {
+  lines.length = 0;
+  eventsTo((line) => lines.push(line));
+  try {
+    const result = await resultOf(go());
+    lines.push(jsonLine(result));
+    assertProtocol(lines);
+    return result;
+  } finally {
+    eventsTo();
+  }
 }
 
 test("a run clones the Target Repo, builds its image and starts Sandcastle", async () => {
@@ -527,6 +549,17 @@ async function refused(gate: object | undefined, env: Record<string, string> = {
   }));
   return { stop, out, ghCalls: s.faked("gh-calls").trim().split("\n"), built: existsSync(join(s.fake, "calls")), ran: s.runs.length > 0 };
 }
+
+test("--events: a gate refusal is the version, the refused claim, then a failed result", async () => {
+  const s = setup({ "composer.json": composerJson });
+  s.deps.events = true;
+  writeFileSync(join(s.fake, "gate"), JSON.stringify({ labels: [], assignees: [] }));
+  const result = await s.work();
+  assert.deepEqual(result, { type: "result", outcome: "failed", reason: "claim refused" });
+  const events = s.lines.map((l) => JSON.parse(l)).filter((e) => e.type !== "message");
+  assert.deepEqual(events.map((e) => e.type), ["version", "claim", "result"]);
+  assert.equal(events[1].claimed, false);
+});
 
 test("a gate refusal prints why, stops with claim refused, and builds nothing", async () => {
   const r = await refused({ labels: [{ name: "ready-for-agent" }], assignees: [{ login: "someone" }] });
