@@ -49,8 +49,12 @@ Undoing a claim after a run failed past the Claim Gate: unassigning the issue an
 _Avoid_: release, unclaim
 
 **Frontend**:
-A program that drives the factory through the frontend protocol (`--events`, `--signature` in; the event stream and its `result` line out), such as tidepool.
-_Avoid_: daemon, client
+A program that runs the factory for a dev through the Frontend Protocol, such as tidepool.
+_Avoid_: client, UI, daemon
+
+**Frontend Protocol**:
+The versioned contract between the factory and a Frontend: what the Frontend passes in, what the factory reports back, and who does what.
+_Avoid_: events API, wire format
 
 **Signature**:
 The ⚓ header every issue comment and PR body the agent posts starts with, saying an AI agent wrote it. A Frontend sets it with `--signature`; the default names the Sandcastle Captain. Posts are signed by who wrote the text: an LLM gets the Signature, the factory's code gets the Harbour Log, the developer's own words get nothing.
