@@ -4,7 +4,7 @@ import type { RunResult } from "@ai-hero/sandcastle";
 export const PROTOCOL = 1;
 
 /**
- * One thing a run reports, as plain JSON-serialisable data. `render` turns it into a console line,
+ * One thing a run reports, as plain JSON-serializable data. `render` turns it into a console line,
  * `jsonLine` into a line of the --events stream. docs/frontend-protocol.schema.json is the reference.
  */
 export type RunEvent =
@@ -57,7 +57,7 @@ const MAX_ARGS = 120;
 
 /**
  * The `result` event of a run that returned. An open PR from its branch means it opened one; else the
- * issue labelled ready-for-human means the agent marked itself blocked; else it failed. The agent
+ * issue labeled ready-for-human means the agent marked itself blocked; else it failed. The agent
  * signals completion in both good cases, so without a signal it stopped before it finished.
  */
 export function resultEvent(

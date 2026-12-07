@@ -6,13 +6,13 @@ Name every branch `<type>/<slug>`, or `<type>/<issue>-<slug>` when the work has 
 
 | Type       | For                                              |
 | ---------- | ------------------------------------------------ |
-| `feat`     | New behaviour                                    |
+| `feat`     | New behavior                                     |
 | `fix`      | A bug                                            |
 | `docs`     | Docs only: README, glossary, ADRs, `docs/agents` |
 | `research` | Research write-ups                               |
 | `chore`    | Tooling, CI, dependencies, config                |
 
-The slug is 2–5 lowercase, hyphenated words summarising the work or the issue title. Choosing the words is judgement; the issue number is the stable key.
+The slug is 2–5 lowercase, hyphenated words summarizing the work or the issue title. Choosing the words is judgment; the issue number is the stable key.
 
 | Work                              | Branch                      |
 | --------------------------------- | --------------------------- |

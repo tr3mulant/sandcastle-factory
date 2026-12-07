@@ -153,7 +153,7 @@
       }
     },
     "blocked": {
-      "description": "Last line: the agent labelled the issue `ready-for-human`. Exit code 0.",
+      "description": "Last line: the agent labeled the issue `ready-for-human`. Exit code 0.",
       "type": "object",
       "required": ["type", "ts", "outcome", "branch", "commits"],
       "additionalProperties": false,
