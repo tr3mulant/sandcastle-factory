@@ -148,7 +148,7 @@ test("a run clones the Target Repo, builds its image and starts Sandcastle", asy
 });
 
 test("the prompt gets --signature verbatim, or the default with --events alone, in either mode", async () => {
-  const md = "> [!NOTE]\n> ⚓ **Other Captain** at the helm";
+  const md = "> [!NOTE]\n> 🤖 **Other agent** on duty";
   for (const events of [false, true]) {
     for (const [args, signature] of [[[], DEFAULT_SIGNATURE], [["--signature", md], md]] as const) {
       const s = setup({ "composer.json": composerJson });
@@ -438,16 +438,16 @@ test("a finished agent/* branch with commits its PR never got is kept", async ()
 
 const LIMIT = "claude-code exited with code 1:\nYou've hit your 5-hour limit · resets 7am (UTC)";
 
-type Failed = { message?: string; tag?: string; commits?: number; issue?: object; prs?: object[]; fields?: object; breakClone?: boolean; ghFail?: string; events?: boolean };
+type Failed = { message?: string; tag?: string; commits?: number; issue?: object; prs?: object[]; fields?: object; breakClone?: boolean; ghFail?: string; events?: boolean; args?: string[] };
 
 /**
  * A claimed run whose agent makes `commits` commits on agent/issue-7 (unpushed) and then fails with `tag`.
  * `prs`: the branch's PRs; `breakClone`: the clone is gone by the hand-back, so git can't count;
  * `issue`: the issue as the agent left it; `ghFail`: the gh command that fails after the claim;
- * `events`: --events mode. Returns the failed result, its reason, exit code and resetsAt, the
+ * `events`: --events mode; `args`: extra flags for the run. Returns the failed result, its reason, exit code and resetsAt, the
  * console.error lines, the gh calls after the claim and the comment posted.
  */
-async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, issue, prs, fields, breakClone, ghFail, events }: Failed = {}) {
+async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, issue, prs, fields, breakClone, ghFail, events, args = [] }: Failed = {}) {
   const s = setup({ "composer.json": composerJson });
   s.deps.events = events;
   let claimCalls = 0;
@@ -470,7 +470,7 @@ async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, iss
     throw fiberFailure(tag, message, fields);
   }) as unknown as Deps["run"];
   let result: ResultEvent | undefined;
-  const out = await logged(async () => (result = await s.work()));
+  const out = await logged(async () => (result = await s.work(...args)));
   assert.equal(result!.outcome, "failed");
   const failed = result as Extract<ResultEvent, { outcome: "failed" }>;
   const ghCalls = s.faked("gh-calls").trim().split("\n").slice(claimCalls);
@@ -483,12 +483,18 @@ test("a usage limit hands the issue back, comments, and stops with a short messa
   assert.equal(r.stop, "usage limit hit, resets 7am (UTC). #7 handed back; 1 unpushed commit on agent/issue-7. Rerun after reset: npm run work -- acme/widget-api 7");
   // Unassigned and ready-for-agent without agent:working is exactly what the Claim Gate lets through.
   assert.ok(r.ghCalls.includes("issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent"), r.ghCalls.join("\n"));
-  assert.ok(r.comment!.startsWith("> [!NOTE]\n> 🌊 **[sandcastle-factory](https://github.com/tr3mulant/sandcastle-factory) harbour log**: automated notice, no agent aboard.\n\n## Agent run failed\n"), r.comment);
+  assert.ok(r.comment!.startsWith(`${DEFAULT_SIGNATURE}\n\n## Agent run failed\n`), r.comment);
   assert.match(r.comment!, /You've hit your 5-hour limit/);
   assert.match(r.comment!, /^Usage limit resets 7am \(UTC\)\.$/m);
   assert.match(r.comment!, /^#7 handed back; 1 unpushed commit on agent\/issue-7\. The next run continues from them\.$/m);
   assert.match(r.comment!, /npm run work -- acme\/widget-api 7/);
   assert.doesNotMatch(r.error, /--fresh/);
+});
+
+test("the hand-back comment starts with --signature when one is given", async () => {
+  const md = "> [!NOTE]\n> 🤖 **Other agent** on duty";
+  const r = await runFailed({ args: ["--signature", md] });
+  assert.ok(r.comment!.startsWith(`${md}\n\n## Agent run failed\n`), r.comment);
 });
 
 test("any other agent failure stops with its reason and the same hand-back, and no commits says so", async () => {

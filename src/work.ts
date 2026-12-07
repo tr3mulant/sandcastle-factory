@@ -44,9 +44,6 @@ const PROMPT = fileURLToPath(new URL("../prompts/work-issue.md", import.meta.url
 /** What the prompt tells the agent to print when it's done; it ends Sandcastle's loop. */
 const COMPLETION_SIGNAL = "<promise>COMPLETE</promise>";
 
-/** Heads every comment the factory's own code posts: automation, so not the agent's Signature. */
-const HARBOUR_LOG = "> [!NOTE]\n> 🌊 **[sandcastle-factory](https://github.com/tr3mulant/sandcastle-factory) harbour log**: automated notice, no agent aboard.";
-
 /**
  * True when every commit on `branch` is in the PR's head, so deleting the branch loses nothing.
  * False when the branch has commits the PR never got, or the head commit isn't in the clone.
@@ -129,7 +126,7 @@ function keptWork(clone: string, branch: string, dirty: boolean) {
  * (the agent marked itself blocked, or a human took over). Returns one line for the dev; if a step
  * fails, the line still names the failure and says what to finish by hand.
  */
-function handBack(failure: RunFailure, { clone, repo, issue, branch, env }: { clone: string; repo: string; issue: string; branch: string; env: Record<string, string | undefined> }) {
+function handBack(failure: RunFailure, { clone, repo, issue, branch, signature, env }: { clone: string; repo: string; issue: string; branch: string; signature: string; env: Record<string, string | undefined> }) {
   const resets = failure.kind === "usage-limit" ? failure.resets : undefined;
   const heading = failure.agent ? "Agent run failed" : "Run failed after claiming";
   const lead = resets ? `usage limit hit, resets ${resets}.` : `${heading.toLowerCase()}.`;
@@ -158,7 +155,7 @@ function handBack(failure: RunFailure, { clone, repo, issue, branch, env }: { cl
 
   try {
     gh(env, ["issue", "comment", issue, "--repo", repo, "--body-file", "-"], [
-      HARBOUR_LOG,
+      signature,
       `## ${heading}`,
       ...(failure.reason ? ["```text\n" + failure.reason + "\n```"] : []),
       ...(resets ? [`Usage limit resets ${resets}.`] : []),
@@ -302,7 +299,7 @@ export async function work(args: readonly string[], env: Record<string, string |
   function failedAfterClaim(failure: RunFailure, log: { log?: string } = {}): ResultEvent {
     const at = failure.kind === "usage-limit" ? resetsAt(failure.resets, new Date()) : undefined;
     const usage = { ...(failure.kind === "usage-limit" ? { resets: failure.resets } : {}), ...(at ? { resetsAt: at } : {}) };
-    if (!deps.events) return { type: "result", outcome: "failed", reason: handBack(failure, { clone, repo, issue, branch, env: ghEnv }), ...log, ...usage };
+    if (!deps.events) return { type: "result", outcome: "failed", reason: handBack(failure, { clone, repo, issue, branch, signature: plan.target.signature, env: ghEnv }), ...log, ...usage };
     const { kept, any } = keptWork(clone, branch, failure.dirty);
     return { type: "result", outcome: "failed", reason: failure.reason, ...log, ...usage, ...(any ? { kept } : {}) };
   }

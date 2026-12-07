@@ -164,15 +164,15 @@ test("--fresh is accepted and marks the Run Plan fresh", () => {
   assert.deepEqual(tryPlan(["acme/widget-api", "1", "--stale"], env, anyOverride), { stop: usage });
 });
 
-test("without --signature, the Run Plan carries the Sandcastle Captain signature", () => {
+test("without --signature, the Run Plan carries the Sandcastle Foreman signature", () => {
   assert.equal(
     plan(["acme/widget-api", "1"]).target.signature,
-    "> [!NOTE]\n> ⚓ **[Sandcastle Captain](https://github.com/tr3mulant/sandcastle-factory) at the helm**: an AI agent wrote this, not a human.",
+    "> [!NOTE]\n> 🏖️ **[Sandcastle Foreman](https://github.com/tr3mulant/sandcastle-factory) on shift**",
   );
 });
 
 test("--signature sets the signature verbatim, multi-line included, beside --fresh in any order", () => {
-  const md = "> [!NOTE]\n> ⚓ **Someone else** at the helm";
+  const md = "> [!NOTE]\n> 🤖 **Someone else** on duty";
   assert.equal(plan(["acme/widget-api", "1", "--signature", md]).target.signature, md);
   const p = plan(["acme/widget-api", "1", "--signature", md, "--fresh"]);
   assert.deepEqual([p.target.signature, p.target.fresh], [md, true]);
