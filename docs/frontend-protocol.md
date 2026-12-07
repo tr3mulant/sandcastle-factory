@@ -10,7 +10,7 @@ npm run work -- <owner>/<repo> <issue-number> [--fresh] [--events] [--signature 
 
 - `--events`: stdout carries the protocol (below). Without it, the run prints console lines for a dev and nothing here applies.
 - `--fresh`: rebuild the image from scratch.
-- `--signature <text>`: the [Signature](../GLOSSARY.md) the agent starts its comments and PR bodies with, used verbatim (multi-line included). Without it, the run uses the Sandcastle Captain Signature. An empty or whitespace-only value fails the run with a usage error before the Claim Gate.
+- `--signature <text>`: the [Signature](../GLOSSARY.md) the agent starts its comments and PR bodies with, used verbatim (multi-line included). Without it, the run uses the default Signature. An empty or whitespace-only value fails the run with a usage error before the Claim Gate.
 
 ## Environment
 

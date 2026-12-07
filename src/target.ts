@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import type { Stop } from "./stop.ts";
 
 /** The Signature when the caller passes no --signature. */
-export const DEFAULT_SIGNATURE = "> [!NOTE]\n> ⚓ **[Sandcastle Captain](https://github.com/tr3mulant/sandcastle-factory) at the helm**: an AI agent wrote this, not a human.";
+export const DEFAULT_SIGNATURE = "> [!NOTE]\n> 🏖️ **[Sandcastle Foreman](https://github.com/tr3mulant/sandcastle-factory) on shift**";
 
 /** Who and what one run is for: the Target Repo, its issue and the tokens to reach them. */
 export type Target = {
