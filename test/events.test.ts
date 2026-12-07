@@ -21,7 +21,7 @@ test("a returned run with its PR open opened a PR, whatever the labels", () => {
   assert.equal(render(event), "done: PR https://github.com/acme/widget-api/pull/9 (2 commits on agent/issue-7)");
 });
 
-test("a returned run with no PR whose issue is labelled ready-for-human is blocked, and prints as before", () => {
+test("a returned run with no PR whose issue is labeled ready-for-human is blocked, and prints as before", () => {
   const event = resultEvent({ branch: "agent/issue-7", commits: [], logFilePath: "/l.log" }, { blocked: true });
   assert.deepEqual(event, { type: "result", outcome: "blocked", branch: "agent/issue-7", commits: 0, log: "/l.log" });
   assert.equal(render(event), "done: no PR (0 commits on agent/issue-7)");
@@ -131,7 +131,7 @@ test("an event missing a required field, with an unknown field, an unknown outco
     { type: "toolCall", ts, name: "Bash" },
     { type: "version", protocol: 1 },
     { type: "text", ts, text: "t", extra: 1 },
-    { type: "result", ts, outcome: "cancelled", reason: "r" },
+    { type: "result", ts, outcome: "canceled", reason: "r" },
     { type: "version", ts, protocol: 2 },
     { type: "result", ts, outcome: "failed", reason: "r", resetsAt: "7am" },
   ]) assert.equal(validLine(bad), false, JSON.stringify(bad));

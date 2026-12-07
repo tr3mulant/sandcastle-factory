@@ -26,7 +26,7 @@ Stdout is only JSON lines, one event per line: `{"type": …, "ts": <ISO 8601 UT
 - The first line is always `{"type":"version","ts":…,"protocol":1}`, written before any work. The factory doesn't wait for the Frontend to accept it (see [Version check](#version-check)).
 - The last line is always `result`, with `outcome` one of:
   - `pr_opened`: an open PR from `agent/issue-<n>` (`pr` is its URL);
-  - `blocked`: the agent labelled the issue `ready-for-human`;
+  - `blocked`: the agent labeled the issue `ready-for-human`;
   - `failed`: with a `reason`. Past the claim it adds `resets` and `resetsAt` (Claude's usage-limit reset) and `kept` (the unpushed commits and uncommitted changes left behind) when there are any.
 
 Between them come `message`, `build`, `claim`, `install`, `text` and `toolCall` events. The schema lists each one's fields.
@@ -71,6 +71,6 @@ The factory claims the issue through the Claim Gate. Under `--events` it never d
 ## Compatibility rules
 
 - Additive changes keep the major: a new event type, or a new optional field.
-- A Frontend must ignore event types and fields it doesn't recognise.
+- A Frontend must ignore event types and fields it doesn't recognize.
 - A breaking change bumps the major: a new `result.outcome` value, a new exit code, or renaming, removing or changing the meaning of anything.
 - A Frontend must reject a `protocol` major it doesn't support. The factory's self-update can move it to a new major between two runs.

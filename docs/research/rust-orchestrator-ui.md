@@ -157,7 +157,7 @@ Copy box-yard pieces selectively under MIT: React components, the provider verb 
 | `npm ci` / `composer install` in `onSandboxReady` (`src/work.ts`) | tens of seconds to minutes, on every run | Biggest cuttable cost. Options: bake dependencies into the image, use a cache volume, or use box-yard's hard-linked dependency cache (under a second, BY:README.md). |
 | Repo checkout | grows with repo size | Bare mirror plus `--reference` clones (BY:README.md). |
 | Image rebuild in `npm run work` | "a second or so" when cached (this repo's README.md) | Fine. |
-| Container start | not measured here | Measure before optimising. For comparison, Firecracker claims "Boot in <125ms" ([firecracker-microvm.github.io](https://firecracker-microvm.github.io/)). |
+| Container start | not measured here | Measure before optimizing. For comparison, Firecracker claims "Boot in <125ms" ([firecracker-microvm.github.io](https://firecracker-microvm.github.io/)). |
 | Claude Code start-up | small | `--bare` "reduce[s] startup time" but "does not read `CLAUDE_CODE_OAUTH_TOKEN`", so you can't use it with a subscription token ([headless](https://code.claude.com/docs/en/headless), [authentication](https://code.claude.com/docs/en/authentication)). |
 | Orchestrator and UI | milliseconds | The Rust win shows up here: no event-loop stalls (see the box-yard perf note), low idle memory, a single binary. |
 
@@ -455,7 +455,7 @@ source = "git+https://github.com/backnotprop/pstack#942df8d"
 skills_dir = "skills"
 preamble = { claude-code = "docs/harness/claude-code.md" }
 
-[worker_types.implementer]                 # = today's work.ts behaviour
+[worker_types.implementer]                 # = today's work.ts behavior
 mode    = "background"                     # "background" | "chat"
 pack    = "mattpocock"
 entry   = "implement"
