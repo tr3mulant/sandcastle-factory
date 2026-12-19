@@ -1,6 +1,6 @@
 # sandcastle-factory
 
-## Gotchas (Sandcastle 0.14.1)
+## Gotchas (Sandcastle 0.20.0)
 
 - `/mattpocock-skills:implement` has `disable-model-invocation`, so a prompt starts it only as its first line (see `prompts/work-issue.md`).
 - Sandcastle has no hook after the agent finishes, so verify, push and PR live in the prompt, not in `src/work.ts`.

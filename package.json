@@ -8,12 +8,12 @@
     "typecheck": "tsc"
   },
   "devDependencies": {
-    "@ai-hero/sandcastle": "0.14.1",
-    "@devcontainers/cli": "0.91.0",
-    "@types/node": "26.6.11",
+    "@ai-hero/sandcastle": "0.20.0",
+    "@devcontainers/cli": "0.93.0",
+    "@types/node": "26.6.12",
     "ajv": "8.20.0",
-    "tsx": "4.23.15",
-    "typescript": "7.0.2"
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
   },
   "engines": {
     "node": ">=26"

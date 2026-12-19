@@ -9,7 +9,7 @@ import type { RunOptions } from "@ai-hero/sandcastle";
 import { eventsTo, exitCode, jsonLine, type ResultEvent } from "../src/events.ts";
 import { CREDENTIALS, type Deps, resultOf, StopError, work } from "../src/work.ts";
 import { DEFAULT_SIGNATURE } from "../src/target.ts";
-import { fiberFailure } from "./fiber-failure.ts";
+import { sandcastleError } from "./sandcastle-error.ts";
 import { assertProtocol } from "./protocol.ts";
 
 // Records each call's arguments, stdin, build context and --config check under $FAKE_DIR.
@@ -467,7 +467,7 @@ async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, iss
     }
     writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
     if (breakClone) rmSync(join(s.clone, ".git"), { recursive: true });
-    throw fiberFailure(tag, message, fields);
+    throw sandcastleError(tag, message, fields);
   }) as unknown as Deps["run"];
   let result: ResultEvent | undefined;
   const out = await logged(async () => (result = await s.work(...args)));
@@ -588,7 +588,7 @@ test("a gh failure in the gate or the claim is a refusal with gh's error", async
 test("a sandbox that never starts after the claim hands the issue back", async () => {
   const s = setup({ "composer.json": composerJson });
   s.deps.run = (async () => {
-    throw fiberFailure("DockerError", "docker daemon not running");
+    throw sandcastleError("DockerError", "docker daemon not running");
   }) as unknown as Deps["run"];
   let result: ResultEvent | undefined;
   await logged(async () => (result = await s.work()));
