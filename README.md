@@ -14,6 +14,7 @@ Create `.env` (gitignored) with:
 CLAUDE_CODE_OAUTH_TOKEN=...          # from `claude setup-token`
 GH_TOKEN=...                         # one token for every Target Repo, or:
 GH_TOKEN_<OWNER>__<REPO>=...         # a fine-grained token for one repo, e.g. GH_TOKEN_ACME__WIDGET_API for acme/widget-api
+FACTORY_CLONE_TIMEOUT=300            # optional: seconds the clone or fetch of a Target Repo may run (default 300)
 FACTORY_BUILD_TIMEOUT=1800           # optional: seconds one image build or pull attempt may run (default 1800)
 ```
 

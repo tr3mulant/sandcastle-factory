@@ -57,6 +57,17 @@ function onPr(clone: string, branch: string, headRefOid: string): boolean {
   }
 }
 
+/**
+ * The limit `name` sets in whole seconds, keeping `fallback`'s slack for its lease. Unset or empty keeps `fallback`.
+ * Anything else stops the run, so `30m` fails loudly instead of being misread.
+ */
+function envLimit(env: Record<string, string | undefined>, name: string, fallback: Limit): Limit {
+  const value = env[name];
+  if (!value) return fallback;
+  if (!/^\d+$/.test(value) || Number(value) === 0) throw new StopError(`${name} must be a positive whole number of seconds, got ${JSON.stringify(value)}`);
+  return { timeout: Number(value), within: Number(value) + fallback.within - fallback.timeout };
+}
+
 /** Runs gh and returns its stdout; throws with gh's stderr in the message. */
 function gh(env: Record<string, string | undefined>, args: string[], input?: string) {
   return execFileSync("gh", args, { encoding: "utf8", stdio: "pipe", env, input, timeout: lease(LIMITS.gh) });
@@ -198,13 +209,18 @@ export async function work(args: readonly string[], env: Record<string, string |
   };
   const { repo, ghToken, clonePath } = stopOn(parseTarget(args, env));
   const clone = at(clonePath);
-  const buildTimeout = env.FACTORY_BUILD_TIMEOUT || "1800";
-  if (!/^\d+$/.test(buildTimeout) || Number(buildTimeout) === 0) throw new StopError(`FACTORY_BUILD_TIMEOUT must be a positive whole number of seconds, got ${JSON.stringify(buildTimeout)}`);
-  const buildLimit: Limit = { timeout: Number(buildTimeout), within: Number(buildTimeout) + 60 };
+  const cloneLimit = envLimit(env, "FACTORY_CLONE_TIMEOUT", LIMITS.network);
+  const buildLimit = envLimit(env, "FACTORY_BUILD_TIMEOUT", LIMITS.build);
 
-  const git = (...gitArgs: string[]) =>
-    // git's stdout to stderr: in --events mode stdout carries only events. No prompt: a missing credential fails instead of waiting.
-    execFileSync("git", [...CREDENTIALS, ...gitArgs], { stdio: ["inherit", 2, 2], env: { ...env, FACTORY_GH_TOKEN: ghToken, GIT_TERMINAL_PROMPT: "0" }, timeout: lease(LIMITS.network) });
+  const git = (...gitArgs: string[]) => {
+    try {
+      // git's stdout to stderr: in --events mode stdout carries only events. No prompt: a missing credential fails instead of waiting.
+      execFileSync("git", [...CREDENTIALS, ...gitArgs], { stdio: ["inherit", 2, 2], env: { ...env, FACTORY_GH_TOKEN: ghToken, GIT_TERMINAL_PROMPT: "0" }, timeout: lease(cloneLimit) });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ETIMEDOUT") throw error;
+      throw new Error(`git timed out after ${cloneLimit.timeout} s: set FACTORY_CLONE_TIMEOUT (seconds) to give it longer`);
+    }
+  };
   if (!existsSync(clone)) git("clone", `${gitBaseUrl}/${repo}.git`, clone);
   else git("-C", clone, "fetch", "origin");
   const exclude = `${clone}/.git/info/exclude`;

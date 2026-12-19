@@ -62,9 +62,10 @@ const CONTAINER_START = 120;
 /** How long the install hook may run inside the sandbox, in seconds. */
 export const INSTALL_TIMEOUT = 600;
 
-/** The limit per kind of call: git over the network, local git and `tail`, `gh`, and the agent's idle timeout. */
+/** The limit per kind of call: git over the network, an image build or pull, local git and `tail`, `gh`, and the agent's idle timeout. FACTORY_CLONE_TIMEOUT and FACTORY_BUILD_TIMEOUT override the first two. */
 export const LIMITS = {
   network: { timeout: 300, within: 360 },
+  build: { timeout: 1800, within: 1860 },
   local: { timeout: 60, within: 90 },
   gh: { timeout: 60, within: 90 },
   agent: { timeout: 600, within: 900 },

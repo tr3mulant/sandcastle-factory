@@ -862,12 +862,29 @@ test("--events: a build that hangs past FACTORY_BUILD_TIMEOUT fails the run with
   assert.equal(s.runs.length, 0);
 });
 
-test("a FACTORY_BUILD_TIMEOUT that isn't whole seconds stops the run before any gh call", async () => {
-  for (const value of ["30m", "0", "-5", "1.5"]) {
-    const s = setup({ "composer.json": composerJson }, { env: { FACTORY_BUILD_TIMEOUT: value } });
-    await assert.rejects(s.work(), (e: Error) => e instanceof StopError && e.message === `FACTORY_BUILD_TIMEOUT must be a positive whole number of seconds, got "${value}"`);
-    assert.ok(!existsSync(join(s.fake, "gh-calls")), value);
+test("--events: a clone that hangs past FACTORY_CLONE_TIMEOUT fails the run with a hint, inside its lease", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FACTORY_CLONE_TIMEOUT: "1" } });
+  s.deps.events = true;
+  writeFileSync(join(s.bin, "git"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+  const result = await s.work();
+  assert.equal(result.outcome, "failed");
+  assert.match(result.outcome === "failed" ? result.reason : "", /git timed out after 1 s: set FACTORY_CLONE_TIMEOUT \(seconds\)/);
+});
+
+test("a FACTORY_CLONE_TIMEOUT or FACTORY_BUILD_TIMEOUT that isn't whole seconds stops the run before any gh call", async () => {
+  for (const name of ["FACTORY_CLONE_TIMEOUT", "FACTORY_BUILD_TIMEOUT"]) {
+    for (const value of ["30m", "0", "-5", "1.5"]) {
+      const s = setup({ "composer.json": composerJson }, { env: { [name]: value } });
+      await assert.rejects(s.work(), (e: Error) => e instanceof StopError && e.message === `${name} must be a positive whole number of seconds, got "${value}"`);
+      assert.ok(!existsSync(join(s.fake, "gh-calls")), `${name}=${value}`);
+    }
   }
+});
+
+test("an empty FACTORY_CLONE_TIMEOUT or FACTORY_BUILD_TIMEOUT keeps the default", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FACTORY_CLONE_TIMEOUT: "", FACTORY_BUILD_TIMEOUT: "" } });
+  await s.work();
+  assert.equal(s.runs.length, 1);
 });
 
 /** Runs `go` with `bin` first on the factory's own PATH, which the local git calls and tail use. */
