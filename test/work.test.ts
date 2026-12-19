@@ -2,23 +2,25 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RunOptions } from "@ai-hero/sandcastle";
-import { eventsTo, exitCode, jsonLine, type ResultEvent } from "../src/events.ts";
+import { eventsTo, exitCode, jsonLine, LIMITS, type ResultEvent } from "../src/events.ts";
 import { CREDENTIALS, type Deps, resultOf, StopError, work } from "../src/work.ts";
 import { DEFAULT_SIGNATURE } from "../src/target.ts";
 import { sandcastleError } from "./sandcastle-error.ts";
 import { assertProtocol } from "./protocol.ts";
 
-// Records each call's arguments, stdin, build context and --config check under $FAKE_DIR.
-// FAKE_LINES=N prints N lines; FAKE_FAIL=N makes the first N calls of FAKE_FAIL_TOOL (default docker) fail.
+// Records each call's arguments, stdin, build context and --config check under $FAKE_DIR, and the call in $FAKE_DIR/trace.
+// FAKE_LINES=N prints N lines; FAKE_FAIL=N makes the first N calls of FAKE_FAIL_TOOL (default docker) fail; FAKE_HANG=1 makes every call hang.
 const FAKE = `#!/bin/sh
 d=$FAKE_DIR; n=$(basename "$0")
 i=$(( $(cat "$d/$n.count" 2>/dev/null || echo 0) + 1 )); echo "$i" > "$d/$n.count"
 printf '%s\\n' "$n $*" >> "$d/calls"
+printf 'call %s\\n' "$n $*" >> "$d/trace"
 cat > "$d/$n.$i.stdin"
+if [ -n "\${FAKE_HANG:-}" ]; then exec sleep 30; fi
 for a; do last=$a; done
 if [ "$n" = docker ] && [ "$1" = build ] && [ -d "$last" ]; then (cd "$last" && find . -type f | sort) > "$d/$n.$i.context"; fi
 prev=; for a; do if [ "$prev" = --config ]; then if [ -f "$a" ]; then echo yes; else echo no; fi > "$d/$n.$i.config"; fi; prev=$a; done
@@ -35,6 +37,7 @@ exit 0
  */
 const FAKE_GH = `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_DIR/gh-calls"
+printf 'call gh %s\\n' "$*" >> "$FAKE_DIR/trace"
 if [ -n "\${FAKE_GH_FAIL:-}" ] || [ "$1 $2" = "\${FAKE_GH_FAIL_CMD:-$(cat "$FAKE_DIR/fail-cmd" 2>/dev/null)}" ]; then echo "fake gh failed" >&2; exit 1; fi
 prev=; jq=; for a; do if [ "$prev" = --jq ]; then jq=$a; fi; prev=$a; done
 case "$1 $2" in
@@ -46,6 +49,12 @@ case "$1 $2" in
 esac
 prev=; for a; do if [ "$prev" = --head ]; then head=$a; fi; prev=$a; done
 cat "$FAKE_DIR/prs/$head" 2>/dev/null || echo "[]"
+`;
+
+/** Records the call in `trace`, then runs the real `command`. Some local calls don't pass the run's env, so `trace` is fixed here. */
+const passThrough = (command: string, trace: string) => `#!/bin/sh
+printf 'call %s\\n' "$(basename "$0") $*" >> '${trace}'
+exec '${execFileSync("sh", ["-c", `command -v ${command}`], { encoding: "utf8" }).trim()}' "$@"
 `;
 
 // What Sandcastle's run() returns, as far as work() reads it.
@@ -76,6 +85,7 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
   git("clone", "-q", "--bare", source, join(dir, "remotes/acme/widget-api.git"));
   writeFileSync(join(bin, "docker"), FAKE, { mode: 0o755 });
   writeFileSync(join(bin, "gh"), FAKE_GH, { mode: 0o755 });
+  for (const command of ["git", "tail"]) writeFileSync(join(bin, command), passThrough(command, join(fake, "trace")), { mode: 0o755 });
   if (devcontainerCli) {
     mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
     writeFileSync(join(root, "node_modules/.bin/devcontainer"), FAKE, { mode: 0o755 });
@@ -94,13 +104,14 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
   const lines: string[] = [];
   return {
     root,
+    bin,
     clone,
     fake,
     runs,
     deps,
     work: (...args: string[]) => {
       const go = () => work(["acme/widget-api", "7", ...args], fullEnv, deps);
-      return deps.events ? asFrontendSees(go, lines) : go();
+      return deps.events ? asFrontendSees(go, lines, join(fake, "trace")) : go();
     },
 
     /** Under --events, the stdout lines of the last run. */
@@ -110,10 +121,16 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
   };
 }
 
-/** Runs `go` as main does under --events: its events as JSON lines into `lines`, then its result (a throw included), and checks every line against the Frontend Protocol schema. */
-async function asFrontendSees(go: () => Promise<ResultEvent>, lines: string[]) {
+/**
+ * Runs `go` as main does under --events: its events as JSON lines into `lines` and `trace`, then its result (a throw
+ * included), and checks every line against the Frontend Protocol schema.
+ */
+async function asFrontendSees(go: () => Promise<ResultEvent>, lines: string[], trace: string) {
   lines.length = 0;
-  eventsTo((line) => lines.push(line));
+  eventsTo((line) => {
+    lines.push(line);
+    appendFileSync(trace, `${line}\n`);
+  });
   try {
     const result = await resultOf(go());
     lines.push(jsonLine(result));
@@ -833,4 +850,79 @@ test("--events: a run that stops without finishing leaves the issue alone, and i
   assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue ") && !c.startsWith("issue view")), []);
   assert.equal(r.comment, undefined);
   assert.deepEqual(r.result, { type: "result", outcome: "failed", log: "/host/l.log", reason: "the agent stopped without finishing (0 commits on agent/issue-7)" });
+});
+
+test("--events: a build that hangs past FACTORY_BUILD_TIMEOUT fails the run with a hint, inside its lease", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FAKE_HANG: "1", FACTORY_BUILD_TIMEOUT: "1" } });
+  s.deps.events = true;
+  const result = await s.work();
+  assert.equal(result.outcome, "failed");
+  const failed = s.lines.map((l) => JSON.parse(l)).find((e) => e.type === "build" && e.phase === "failed");
+  assert.match(failed.hints.join("\n"), /timed out after 1 s: set FACTORY_BUILD_TIMEOUT \(seconds\)/);
+  assert.equal(s.runs.length, 0);
+});
+
+test("a FACTORY_BUILD_TIMEOUT that isn't whole seconds stops the run before any gh call", async () => {
+  for (const value of ["30m", "0", "-5", "1.5"]) {
+    const s = setup({ "composer.json": composerJson }, { env: { FACTORY_BUILD_TIMEOUT: value } });
+    await assert.rejects(s.work(), (e: Error) => e instanceof StopError && e.message === `FACTORY_BUILD_TIMEOUT must be a positive whole number of seconds, got "${value}"`);
+    assert.ok(!existsSync(join(s.fake, "gh-calls")), value);
+  }
+});
+
+/** Runs `go` with `bin` first on the factory's own PATH, which the local git calls and tail use. */
+async function onPath<T>(bin: string, go: () => Promise<T>) {
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    return await go();
+  } finally {
+    process.env.PATH = path;
+  }
+}
+
+/** Asserts that the line right before each subprocess call in the trace is a heartbeat whose lease outlasts that call's timeout. Returns the calls. */
+function assertLeased(trace: string, buildTimeout = 1800) {
+  const lines = trace.trimEnd().split("\n");
+  const calls = lines.filter((l) => l.startsWith("call "));
+  for (const [i, line] of lines.entries()) {
+    if (!line.startsWith("call ")) continue;
+    const [, name] = line.split(" ");
+    const timeout =
+      name === "git" ? (/ (clone|fetch) /.test(line) ? LIMITS.network : LIMITS.local).timeout
+      : name === "gh" ? LIMITS.gh.timeout
+      : name === "tail" ? LIMITS.local.timeout
+      : name === "run" ? LIMITS.agent.timeout
+      : buildTimeout;
+    const before = lines[i - 1] ?? "";
+    assert.ok(!before.startsWith("call ") && JSON.parse(before).type === "heartbeat" && JSON.parse(before).within > timeout, `${line}\nafter: ${before}`);
+  }
+  return calls;
+}
+
+test("--events: every subprocess call and the agent run come right after a heartbeat that outlasts their timeout", async () => {
+  const s = setup({ ".devcontainer/devcontainer.json": devcontainerJson, "composer.json": composerJson });
+  s.deps.events = true;
+  const run = s.deps.run;
+  s.deps.run = ((options: RunOptions) => {
+    appendFileSync(join(s.fake, "trace"), "call run\n");
+    return run(options);
+  }) as Deps["run"];
+  await onPath(s.bin, async () => {
+    await s.work();
+    await s.work();
+  });
+  const calls = assertLeased(s.faked("trace"));
+  for (const call of [/^call git .* clone /, /^call git .* fetch /, /^call git .* for-each-ref /, /^call git .* ls-tree /, /^call git .* checkout /, /^call gh issue edit /, /^call devcontainer build /, /^call docker build /, /^call run$/, /^call gh pr list /]) {
+    assert.ok(calls.some((c) => call.test(c)), `${call} in\n${calls.join("\n")}`);
+  }
+});
+
+test("--events: in a failed build, the retry and the tail of its log come right after a heartbeat too", async () => {
+  const s = setup({ "composer.json": composerJson }, { env: { FAKE_FAIL: "2" } });
+  s.deps.events = true;
+  assert.equal((await onPath(s.bin, s.work)).outcome, "failed");
+  const calls = assertLeased(s.faked("trace"));
+  assert.equal(calls.filter((c) => c.startsWith("call docker build ")).length, 2);
+  assert.ok(calls.some((c) => c.startsWith("call tail ")), calls.join("\n"));
 });

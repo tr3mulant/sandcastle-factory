@@ -16,6 +16,7 @@ npm run work -- <owner>/<repo> <issue-number> [--fresh] [--events] [--signature 
 
 - `CLAUDE_CODE_OAUTH_TOKEN`
 - `GH_TOKEN_<OWNER>__<REPO>` (owner and repo joined with `__`, uppercased, any other character turned into `_`) or `GH_TOKEN`. The per-repo token wins.
+- `FACTORY_BUILD_TIMEOUT` (optional): how long one image build or pull attempt may run, in seconds. Default 1800. Anything but a positive whole number stops the run before it touches GitHub.
 
 Each comes from the factory's `.env` or the Frontend's environment.
 
