@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resetsAt, runFailure } from "../src/run-failure.ts";
-import { fiberFailure as tagged } from "./fiber-failure.ts";
+import { AgentError } from "@ai-hero/sandcastle";
+import { sandcastleError as tagged } from "./sandcastle-error.ts";
 
 test("the real usage-limit message is a usage limit that resets at 7am (UTC)", () => {
   const failure = runFailure(tagged("AgentError", "claude-code exited with code 1:\nYou've hit your 5-hour limit · resets 7am (UTC)"));
@@ -49,12 +50,16 @@ test("a non-agent error that looks like a usage limit is still other", () => {
   assert.equal(runFailure(tagged("ExecError", "You've hit your limit · resets 3pm")).kind, "other");
 });
 
-test("errors that aren't FiberFailures are non-agent failures", () => {
+test("untagged errors are non-agent failures", () => {
   assert.deepEqual(runFailure(new Error("docker down")), { kind: "other", reason: "docker down", dirty: false, agent: false });
-  // Not unwrapped from a FiberFailure: run() never throws it this way, so it isn't Sandcastle's agent error.
-  assert.equal(runFailure(Object.assign(new Error("You've hit your limit · resets 3pm"), { _tag: "AgentError" })).kind, "other");
-  assert.equal(runFailure(Object.assign(new Error("x"), { _tag: "AgentError" })).agent, false);
+  assert.equal(runFailure(new Error("You've hit your limit · resets 3pm")).kind, "other");
   assert.equal(runFailure("string").reason, "string");
+});
+
+test("Sandcastle's real AgentError is the agent's, so its usage limit is found", () => {
+  const failure = runFailure(new AgentError({ message: "claude-code exited with code 1:\nYou've hit your limit · resets 3pm" }));
+  assert.equal(failure.agent, true);
+  assert.equal(failure.kind, "usage-limit");
 });
 
 test("the agent's stdout events are left out of the reason, which may be posted publicly", () => {
@@ -69,12 +74,6 @@ test("a limit message with no limit kind is still a usage limit", () => {
 
 test("stderr that starts with { but isn't JSON stays in the reason", () => {
   assert.equal(runFailure(tagged("AgentError", "claude-code exited with code 1:\n{oops} bad config")).reason, "claude-code exited with code 1:\n{oops} bad config");
-});
-
-test("the agent error is found inside a compound Cause", () => {
-  const inner = Object.assign(new Error("idle"), { _tag: "AgentIdleTimeoutError" });
-  const cause = { _tag: "Sequential", left: { _tag: "Empty" }, right: { _tag: "Fail", error: inner } };
-  assert.equal(runFailure(Object.assign(new Error("idle"), { [Symbol.for("effect/Runtime/FiberFailure/Cause")]: cause })).agent, true);
 });
 
 test("a preserved worktree marks the failure dirty", () => {
