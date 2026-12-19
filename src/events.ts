@@ -56,12 +56,20 @@ export type RunEvent =
 /** How long one kind of subprocess call may run (`timeout`), and the lease the factory declares before it (`within`), in seconds. timeout < within. */
 export type Limit = { timeout: number; within: number };
 
+/** How long Sandcastle may take to start a container (its CONTAINER_START_TIMEOUT_MS), in seconds. */
+const CONTAINER_START = 120;
+
+/** How long the install hook may run inside the sandbox, in seconds. */
+export const INSTALL_TIMEOUT = 600;
+
 /** The limit per kind of call: git over the network, local git and `tail`, `gh`, and the agent's idle timeout. */
 export const LIMITS = {
   network: { timeout: 300, within: 360 },
   local: { timeout: 60, within: 90 },
   gh: { timeout: 60, within: 90 },
   agent: { timeout: 600, within: 900 },
+  // The agent run's first lease. Sandcastle prints nothing and starts its idle timer only once the container is up and the install hook is done.
+  agentStart: { timeout: CONTAINER_START + INSTALL_TIMEOUT + 600, within: CONTAINER_START + INSTALL_TIMEOUT + 900 },
 } satisfies Record<string, Limit>;
 
 /** Declares the lease for one call with this limit, right before it starts. Returns the call's timeout in ms. */

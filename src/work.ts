@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
-import { emit, lease, LIMITS, type Limit, plural, resultEvent, type ResultEvent } from "./events.ts";
+import { emit, INSTALL_TIMEOUT, lease, LIMITS, type Limit, plural, resultEvent, type ResultEvent } from "./events.ts";
 import { resetsAt, runFailure, type RunFailure } from "./run-failure.ts";
 import { installHook, mergePackageList, planRun } from "./run-plan.ts";
 import { isStop, type Stop } from "./stop.ts";
@@ -360,10 +360,11 @@ export async function work(args: readonly string[], env: Record<string, string |
     };
 
     // Sandcastle resets its idle timer on every line the agent prints, most of which aren't relayed: renew the lease at most once a minute.
+    lease(LIMITS.agentStart);
     let renewed = Date.now();
     const result = await deps.run({
       name: `${repo}#${issue}`,
-      idleTimeoutSeconds: lease(LIMITS.agent) / 1000,
+      idleTimeoutSeconds: LIMITS.agent.timeout,
       cwd: clone,
       // Tokens are passed explicitly: Sandcastle only forwards variables named in the Target
       // Repo's .sandcastle/.env, and we keep that file out of Target Repos.
@@ -404,7 +405,7 @@ export async function work(args: readonly string[], env: Record<string, string |
           onSandboxReady: [
             // The marker first, so it's there however setup ends; setup-git lets git push over HTTPS with GH_TOKEN.
             { command: `touch ${plan.run.started.sandbox} && gh auth setup-git` },
-            ...(plan.run.installCommands.length ? [{ command: installHook(plan.run.installCommands, plan.run.dir.sandbox), timeoutMs: 600_000 }] : []),
+            ...(plan.run.installCommands.length ? [{ command: installHook(plan.run.installCommands, plan.run.dir.sandbox), timeoutMs: INSTALL_TIMEOUT * 1000 }] : []),
           ],
         },
       },

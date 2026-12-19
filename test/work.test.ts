@@ -892,7 +892,7 @@ function assertLeased(trace: string, buildTimeout = 1800) {
       name === "git" ? (/ (clone|fetch) /.test(line) ? LIMITS.network : LIMITS.local).timeout
       : name === "gh" ? LIMITS.gh.timeout
       : name === "tail" ? LIMITS.local.timeout
-      : name === "run" ? LIMITS.agent.timeout
+      : name === "run" ? LIMITS.agentStart.timeout
       : buildTimeout;
     const before = lines[i - 1] ?? "";
     assert.ok(!before.startsWith("call ") && JSON.parse(before).type === "lease" && JSON.parse(before).within > timeout, `${line}\nafter: ${before}`);
