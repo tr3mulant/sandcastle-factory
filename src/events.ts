@@ -12,7 +12,7 @@ export type RunEvent =
   | { type: "version"; protocol: typeof PROTOCOL }
 
   /** The longest silence on stdout, in seconds, until the next line. Never printed in console mode. */
-  | { type: "heartbeat"; within: number }
+  | { type: "lease"; within: number }
   | { type: "message"; level: "info" | "warning" | "error"; text: string }
   | { type: "build"; action: "build" | "pull"; image: string; phase: "start" | "retry" | "done" }
   | {
@@ -64,9 +64,9 @@ export const LIMITS = {
   agent: { timeout: 600, within: 900 },
 } satisfies Record<string, Limit>;
 
-/** Declares the lease for one call with this limit, right before it starts: a `heartbeat`. Returns the call's timeout in ms. */
+/** Declares the lease for one call with this limit, right before it starts. Returns the call's timeout in ms. */
 export function lease(limit: Limit): number {
-  emit({ type: "heartbeat", within: limit.within });
+  emit({ type: "lease", within: limit.within });
   return limit.timeout * 1000;
 }
 
@@ -116,7 +116,7 @@ export function render(event: RunEvent): string {
   switch (event.type) {
     case "version":
       return `Frontend Protocol v${event.protocol}`;
-    case "heartbeat":
+    case "lease":
       return "";
     case "message":
       return event.level === "warning" ? `warning: ${event.text}` : event.text;
@@ -155,7 +155,7 @@ let midLine = false;
 /** Where --events mode writes its JSON lines: the real stdout. Unset in console mode. */
 let jsonOut: ((line: string) => void) | undefined;
 
-/** Sends every event from here on to `write` as a JSON line, starting with the `version` line and a `heartbeat`; no `write` is console mode. */
+/** Sends every event from here on to `write` as a JSON line, starting with the `version` line and a `lease`; no `write` is console mode. */
 export function eventsTo(write?: (line: string) => void) {
   jsonOut = write;
   if (!write) return;
@@ -191,7 +191,7 @@ function writeAll(text: string) {
 /** The only way a run reports progress: prints the event, problems on stderr; or its JSON line. */
 export function emit(event: RunEvent) {
   if (jsonOut) return jsonOut(jsonLine(event));
-  if (event.type === "heartbeat") return;
+  if (event.type === "lease") return;
   const out = render(event);
   if (event.type === "text") {
     process.stdout.write(out);

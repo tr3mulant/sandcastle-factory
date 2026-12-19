@@ -52,7 +52,7 @@ test("an event as a JSON line is its type, an ISO timestamp, then its payload", 
 const main = (...args: string[]) =>
   spawnSync(process.execPath, [new URL("../src/main.ts", import.meta.url).pathname, ...args], { encoding: "utf8", env: { PATH: process.env.PATH } });
 
-test("main with --events prints only JSON lines on stdout, version and a heartbeat first, a failed result last, and exits non-zero", () => {
+test("main with --events prints only JSON lines on stdout, version and a lease first, a failed result last, and exits non-zero", () => {
   const run = main("not a repo", "--events");
   const events = assertProtocol(run.stdout.trimEnd().split("\n"));
   assert.equal(events.length, 3, run.stdout);
@@ -81,11 +81,11 @@ const script = (code: string) =>
 test("in --events mode anything else written to stdout goes to stderr", () => {
   const run = script(`jsonEvents(); console.log("Started"); emit({ type: "text", text: "hi" });`);
   assert.equal(run.stderr, "Started\n");
-  assert.match(run.stdout, /^\{"type":"version","ts":"[^"]+","protocol":1\}\n\{"type":"heartbeat","ts":"[^"]+","within":90\}\n\{"type":"text","ts":"[^"]+","text":"hi"\}\n$/);
+  assert.match(run.stdout, /^\{"type":"version","ts":"[^"]+","protocol":1\}\n\{"type":"lease","ts":"[^"]+","within":90\}\n\{"type":"text","ts":"[^"]+","text":"hi"\}\n$/);
 });
 
-test("a heartbeat prints nothing in console mode", () => {
-  const run = script(`emit({ type: "heartbeat", within: 90 });`);
+test("a lease prints nothing in console mode", () => {
+  const run = script(`emit({ type: "lease", within: 90 });`);
   assert.equal(run.stdout + run.stderr, "");
 });
 
@@ -95,22 +95,22 @@ test("--events lines reach a reader that lags until the pipe is full, whole, and
     const { emit, jsonEvents } = await import(${JSON.stringify(new URL("../src/events.ts", import.meta.url).pathname)});
     jsonEvents();
     for (let i = 0; i < ${messages}; i++) emit({ type: "message", level: "info", text: String(i).padEnd(500, "x") });
-    emit({ type: "heartbeat", within: 1 });
+    emit({ type: "lease", within: 1 });
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
   `]);
   await new Promise((r) => setTimeout(r, 500));
   let out = "";
-  let heartbeatAt = 0;
+  let leaseAt = 0;
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
     out += chunk;
-    if (out.endsWith('"within":1}\n')) heartbeatAt = Date.now();
+    if (out.endsWith('"within":1}\n')) leaseAt = Date.now();
   });
   const [code] = await once(child, "close");
   assert.equal(code, 0);
   const events = out.trimEnd().split("\n").map((line) => JSON.parse(line));
   for (const event of events) assert.ok(validLine(event), JSON.stringify(validLine.errors));
   assert.equal(events.length, messages + 3);
-  assert.ok(heartbeatAt && Date.now() - heartbeatAt > 1000, "the last heartbeat was still unwritten when the process blocked");
+  assert.ok(leaseAt && Date.now() - leaseAt > 1000, "the last lease was still unwritten when the process blocked");
 });
 
 const usageLimit = `{ type: "result", outcome: "failed", reason: "limit", resets: "7am (UTC)", resetsAt: "2026-12-06T07:00:00Z" }`;
@@ -133,7 +133,7 @@ test("the schema's version is PROTOCOL", () => {
 
 const samples = [
   { type: "version", protocol: PROTOCOL },
-  { type: "heartbeat", within: 90 },
+  { type: "lease", within: 90 },
   { type: "message", level: "warning", text: "w" },
   { type: "build", action: "pull", image: "i", phase: "retry" },
   { type: "build", action: "build", image: "i", phase: "failed", output: "o", log: "/l", hints: ["h"] },
@@ -161,7 +161,7 @@ test("an event missing a required field, with an unknown field, an unknown outco
   for (const bad of [
     { type: "toolCall", ts, name: "Bash" },
     { type: "version", protocol: 1 },
-    { type: "heartbeat", ts, within: 0 },
+    { type: "lease", ts, within: 0 },
     { type: "text", ts, text: "t", extra: 1 },
     { type: "result", ts, outcome: "canceled", reason: "r" },
     { type: "version", ts, protocol: 2 },

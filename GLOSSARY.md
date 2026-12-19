@@ -56,6 +56,10 @@ _Avoid_: client, UI, daemon
 The versioned contract between the factory and a Frontend: what the Frontend passes in, what the factory reports back, and who does what.
 _Avoid_: events API, wire format
 
+**Lease**:
+The factory's promise to a Frontend that its next stdout line comes within `within` seconds. Every stdout line renews it, and a `lease` line sets its length. Every timeout the factory sets is shorter than the Lease declared before it, so an expired Lease means the factory itself is stuck.
+_Avoid_: heartbeat, keepalive, ping (those are pulses on a timer, and the factory sends none)
+
 **Signature**:
 The header every issue comment and PR body the factory posts starts with, whether the agent or the factory's code wrote it. A Frontend sets it with `--signature`; otherwise the run uses the default.
 _Avoid_: footer, attribution, harbour log

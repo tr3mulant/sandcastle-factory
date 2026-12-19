@@ -579,7 +579,7 @@ test("--events: a gate refusal is the version, the refused claim, then a failed 
   writeFileSync(join(s.fake, "gate"), JSON.stringify({ labels: [], assignees: [] }));
   const result = await s.work();
   assert.deepEqual(result, { type: "result", outcome: "failed", reason: "claim refused" });
-  const events = s.lines.map((l) => JSON.parse(l)).filter((e) => e.type !== "message" && e.type !== "heartbeat");
+  const events = s.lines.map((l) => JSON.parse(l)).filter((e) => e.type !== "message" && e.type !== "lease");
   assert.deepEqual(events.map((e) => e.type), ["version", "claim", "result"]);
   assert.equal(events[1].claimed, false);
 });
@@ -881,7 +881,7 @@ async function onPath<T>(bin: string, go: () => Promise<T>) {
   }
 }
 
-/** Asserts that the line right before each subprocess call in the trace is a heartbeat whose lease outlasts that call's timeout. Returns the calls. */
+/** Asserts that the line right before each subprocess call in the trace is a `lease` whose `within` outlasts that call's timeout. Returns the calls. */
 function assertLeased(trace: string, buildTimeout = 1800) {
   const lines = trace.trimEnd().split("\n");
   const calls = lines.filter((l) => l.startsWith("call "));
@@ -895,12 +895,12 @@ function assertLeased(trace: string, buildTimeout = 1800) {
       : name === "run" ? LIMITS.agent.timeout
       : buildTimeout;
     const before = lines[i - 1] ?? "";
-    assert.ok(!before.startsWith("call ") && JSON.parse(before).type === "heartbeat" && JSON.parse(before).within > timeout, `${line}\nafter: ${before}`);
+    assert.ok(!before.startsWith("call ") && JSON.parse(before).type === "lease" && JSON.parse(before).within > timeout, `${line}\nafter: ${before}`);
   }
   return calls;
 }
 
-test("--events: every subprocess call and the agent run come right after a heartbeat that outlasts their timeout", async () => {
+test("--events: every subprocess call and the agent run come right after a lease that outlasts their timeout", async () => {
   const s = setup({ ".devcontainer/devcontainer.json": devcontainerJson, "composer.json": composerJson });
   s.deps.events = true;
   const run = s.deps.run;
@@ -918,7 +918,7 @@ test("--events: every subprocess call and the agent run come right after a heart
   }
 });
 
-test("--events: in a failed build, the retry and the tail of its log come right after a heartbeat too", async () => {
+test("--events: in a failed build, the retry and the tail of its log come right after a lease too", async () => {
   const s = setup({ "composer.json": composerJson }, { env: { FAKE_FAIL: "2" } });
   s.deps.events = true;
   assert.equal((await onPath(s.bin, s.work)).outcome, "failed");

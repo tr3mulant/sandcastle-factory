@@ -30,11 +30,11 @@ Stdout is only JSON lines, one event per line: `{"type": …, "ts": <ISO 8601 UT
   - `blocked`: the agent labeled the issue `ready-for-human`;
   - `failed`: with a `reason`. Past the claim it adds `resets` and `resetsAt` (Claude's usage-limit reset) and `kept` (the unpushed commits and uncommitted changes left behind) when there are any.
 
-Between them come `heartbeat`, `message`, `build`, `claim`, `install`, `text` and `toolCall` events. The schema lists each one's fields.
+Between them come `lease`, `message`, `build`, `claim`, `install`, `text` and `toolCall` events. The schema lists each one's fields.
 
-### Heartbeat
+### Lease
 
-`{"type":"heartbeat","ts":…,"within":<seconds>}` is a lease: `within` (a positive integer) is the longest silence on stdout until the next line. Every stdout line renews the current window; a `heartbeat` sets its length. Stderr never counts.
+`{"type":"lease","ts":…,"within":<seconds>}` declares a Lease: `within` (a positive integer) is the longest silence on stdout until the next line. Every stdout line renews the current window; a `lease` sets its length. Stderr never counts.
 
 The factory emits one right after `version` and at the start of each phase (setup, build, agent, PR). In practice that is right before every subprocess call it times out, and before the agent run, with a `within` longer than that call's timeout. So a slow step ends in `result` `failed` with a reason, and only a factory that is itself stuck lets the lease run out.
 
