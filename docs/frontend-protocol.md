@@ -29,7 +29,15 @@ Stdout is only JSON lines, one event per line: `{"type": …, "ts": <ISO 8601 UT
   - `blocked`: the agent labeled the issue `ready-for-human`;
   - `failed`: with a `reason`. Past the claim it adds `resets` and `resetsAt` (Claude's usage-limit reset) and `kept` (the unpushed commits and uncommitted changes left behind) when there are any.
 
-Between them come `message`, `build`, `claim`, `install`, `text` and `toolCall` events. The schema lists each one's fields.
+Between them come `heartbeat`, `message`, `build`, `claim`, `install`, `text` and `toolCall` events. The schema lists each one's fields.
+
+### Heartbeat
+
+`{"type":"heartbeat","ts":…,"within":<seconds>}` is a lease: `within` (a positive integer) is the longest silence on stdout until the next line. Every stdout line renews the current window; a `heartbeat` sets its length. Stderr never counts.
+
+The factory emits one right after `version` and at the start of each phase (setup, build, agent, PR). In practice that is right before every subprocess call it times out, and before the agent run, with a `within` longer than that call's timeout. So a slow step ends in `result` `failed` with a reason, and only a factory that is itself stuck lets the lease run out.
+
+A Frontend clamps `within` to its own maximum, and may still cap a run's total time.
 
 Stderr is a log for the dev: git, npm, Sandcastle and the factory's own lines, as free text. A Frontend may show or save it and must never parse it: its wording can change in any release without a major bump. Everything a Frontend acts on is on stdout.
 
@@ -63,6 +71,7 @@ The `result` line is what happened; the exit code matches it. Without a `result`
 | No stdout at all, non-zero exit                                            | The factory never started: `work.sh`'s self-update (`git pull`, `npm ci`) failed, a tool or `.env` is missing, or the code failed to load. Nothing changed on GitHub.                                       | Shows stderr to the dev.                                                                                             |
 | A first line that isn't a `version` line                                   | A factory from before v1, or a broken one.                                                                                                                                                               | Rejects it as in [Version check](#version-check).                                                                    |
 | The stream ends without `result`, or a line that isn't a JSON object with a string `type` | The factory died mid-run (killed, out of memory) or has a bug. What it did is unknown.                                                                                                       | Kills the process if it's still running, then checks the issue: an open PR from `agent/issue-<n>` means the run got that far, so it leaves the claim; else, if the issue is claimed, it does the Hand-back. |
+| No stdout line within the current `within`                                 | The factory is hung; what it did is unknown.                                                                                                                                                             | Kills it, then checks the issue as for a stream without `result`.                                                    |
 
 ## Responsibilities
 

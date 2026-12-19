@@ -5,6 +5,7 @@
   "description": "One stdout line of `npm run work -- … --events`. The first line is `version`, the last is `result`. See frontend-protocol.md.",
   "oneOf": [
     { "$ref": "#/$defs/version" },
+    { "$ref": "#/$defs/heartbeat" },
     { "$ref": "#/$defs/message" },
     { "$ref": "#/$defs/build" },
     { "$ref": "#/$defs/buildFailed" },
@@ -35,6 +36,17 @@
         "type": { "const": "version" },
         "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
         "protocol": { "const": 1 }
+      }
+    },
+    "heartbeat": {
+      "description": "A lease: the longest silence on stdout until the next line. Every line renews the current window; this one sets its length. Right after `version` and before each phase's slow step.",
+      "type": "object",
+      "required": ["type", "ts", "within"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "heartbeat" },
+        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "within": { "description": "Seconds.", "type": "integer", "minimum": 1 }
       }
     },
     "message": {

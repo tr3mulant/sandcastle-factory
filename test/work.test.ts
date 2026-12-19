@@ -562,7 +562,7 @@ test("--events: a gate refusal is the version, the refused claim, then a failed 
   writeFileSync(join(s.fake, "gate"), JSON.stringify({ labels: [], assignees: [] }));
   const result = await s.work();
   assert.deepEqual(result, { type: "result", outcome: "failed", reason: "claim refused" });
-  const events = s.lines.map((l) => JSON.parse(l)).filter((e) => e.type !== "message");
+  const events = s.lines.map((l) => JSON.parse(l)).filter((e) => e.type !== "message" && e.type !== "heartbeat");
   assert.deepEqual(events.map((e) => e.type), ["version", "claim", "result"]);
   assert.equal(events[1].claimed, false);
 });
