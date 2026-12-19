@@ -57,14 +57,17 @@ function onPr(clone: string, branch: string, headRefOid: string): boolean {
   }
 }
 
+/** The longest timeout an environment variable may set, in seconds: a day. */
+const MAX_LIMIT = 86_400;
+
 /**
  * The limit `name` sets in whole seconds, keeping `fallback`'s slack for its lease. Unset or empty keeps `fallback`.
- * Anything else stops the run, so `30m` fails loudly instead of being misread.
+ * Anything else, or more than a day, stops the run, so `30m` fails loudly instead of being misread.
  */
 function envLimit(env: Record<string, string | undefined>, name: string, fallback: Limit): Limit {
   const value = env[name];
   if (!value) return fallback;
-  if (!/^\d+$/.test(value) || Number(value) === 0) throw new StopError(`${name} must be a positive whole number of seconds, got ${JSON.stringify(value)}`);
+  if (!/^\d+$/.test(value) || Number(value) === 0 || Number(value) > MAX_LIMIT) throw new StopError(`${name} must be a whole number of seconds from 1 to ${MAX_LIMIT}, got ${JSON.stringify(value)}`);
   return { timeout: Number(value), within: Number(value) + fallback.within - fallback.timeout };
 }
 
@@ -212,13 +215,15 @@ export async function work(args: readonly string[], env: Record<string, string |
   const cloneLimit = envLimit(env, "FACTORY_CLONE_TIMEOUT", LIMITS.network);
   const buildLimit = envLimit(env, "FACTORY_BUILD_TIMEOUT", LIMITS.build);
 
+  // Clone, fetch and the devcontainer checkout move a whole tree, so they share the clone limit and its hint.
+  const cloneTimedOut = (error: unknown) =>
+    (error as NodeJS.ErrnoException).code === "ETIMEDOUT" ? new Error(`git timed out after ${cloneLimit.timeout} s: set FACTORY_CLONE_TIMEOUT (seconds) to give it longer`) : error;
   const git = (...gitArgs: string[]) => {
     try {
       // git's stdout to stderr: in --events mode stdout carries only events. No prompt: a missing credential fails instead of waiting.
       execFileSync("git", [...CREDENTIALS, ...gitArgs], { stdio: ["inherit", 2, 2], env: { ...env, FACTORY_GH_TOKEN: ghToken, GIT_TERMINAL_PROMPT: "0" }, timeout: lease(cloneLimit) });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ETIMEDOUT") throw error;
-      throw new Error(`git timed out after ${cloneLimit.timeout} s: set FACTORY_CLONE_TIMEOUT (seconds) to give it longer`);
+      throw cloneTimedOut(error);
     }
   };
   if (!existsSync(clone)) git("clone", `${gitBaseUrl}/${repo}.git`, clone);
@@ -340,12 +345,16 @@ export async function work(args: readonly string[], env: Record<string, string |
       const workspace = join(scratch, "workspace");
       try {
         mkdirSync(workspace);
-        execFileSync("git", ["-C", clone, `--work-tree=${workspace}`, "checkout", "origin/HEAD", "--", "."], {
-          stdio: "pipe",
-          timeout: lease(LIMITS.local),
-          // The smudge filter would fetch LFS content with the user's credentials, not the factory's.
-          env: { ...env, GIT_INDEX_FILE: join(scratch, "index"), GIT_LFS_SKIP_SMUDGE: "1" },
-        });
+        try {
+          execFileSync("git", ["-C", clone, `--work-tree=${workspace}`, "checkout", "origin/HEAD", "--", "."], {
+            stdio: "pipe",
+            timeout: lease(cloneLimit),
+            // The smudge filter would fetch LFS content with the user's credentials, not the factory's.
+            env: { ...env, GIT_INDEX_FILE: join(scratch, "index"), GIT_LFS_SKIP_SMUDGE: "1" },
+          });
+        } catch (error) {
+          throw cloneTimedOut(error);
+        }
         build(plan.base.devcontainer.image, devcontainer, [
           "build", "--workspace-folder", workspace, "--config", join(workspace, plan.base.devcontainer.config),
           "--image-name", plan.base.devcontainer.image, ...(fresh ? ["--no-cache"] : []),

@@ -16,10 +16,10 @@ npm run work -- <owner>/<repo> <issue-number> [--fresh] [--events] [--signature 
 
 - `CLAUDE_CODE_OAUTH_TOKEN`
 - `GH_TOKEN_<OWNER>__<REPO>` (owner and repo joined with `__`, uppercased, any other character turned into `_`) or `GH_TOKEN`. The per-repo token wins.
-- `FACTORY_CLONE_TIMEOUT` (optional): how long the clone or fetch of the Target Repo may run, in seconds. Default 300.
+- `FACTORY_CLONE_TIMEOUT` (optional): how long the clone or fetch of the Target Repo, or its checkout for a devcontainer build, may run, in seconds. Default 300.
 - `FACTORY_BUILD_TIMEOUT` (optional): how long one image build or pull attempt may run, in seconds. Default 1800.
 
-For both, an empty value means the default. Anything but a positive whole number stops the run before it touches GitHub.
+For both, an empty value means the default. Anything but a whole number from 1 to 86400 stops the run before it touches GitHub. Each declares a lease 60 s longer than its timeout (see [Lease](#lease)).
 
 Each comes from the factory's `.env` or the Frontend's environment.
 
@@ -41,7 +41,7 @@ Between them come `lease`, `message`, `build`, `claim`, `install`, `text` and `t
 
 The factory emits one right after `version` and at the start of each phase (setup, build, agent, PR). In practice that is right before every subprocess call it times out, and before the agent run, with a `within` longer than that call's timeout. So a slow step ends in `result` `failed` with a reason, and only a factory that is itself stuck lets the lease run out.
 
-A Frontend clamps `within` to its own maximum, and may still cap a run's total time.
+A Frontend clamps `within` to its own maximum, and may still cap a run's total time. With the default timeouts the longest `within` is 1860 s, before an image build. Raising `FACTORY_BUILD_TIMEOUT` or `FACTORY_CLONE_TIMEOUT` raises it to that value plus 60 s. A maximum below it kills a slow step as hung before the factory's own timeout can fail it with a reason.
 
 Stderr is a log for the dev: git, npm, Sandcastle and the factory's own lines, as free text. A Frontend may show or save it and must never parse it: its wording can change in any release without a major bump. Everything a Frontend acts on is on stdout.
 

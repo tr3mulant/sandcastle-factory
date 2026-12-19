@@ -871,11 +871,11 @@ test("--events: a clone that hangs past FACTORY_CLONE_TIMEOUT fails the run with
   assert.match(result.outcome === "failed" ? result.reason : "", /git timed out after 1 s: set FACTORY_CLONE_TIMEOUT \(seconds\)/);
 });
 
-test("a FACTORY_CLONE_TIMEOUT or FACTORY_BUILD_TIMEOUT that isn't whole seconds stops the run before any gh call", async () => {
+test("a FACTORY_CLONE_TIMEOUT or FACTORY_BUILD_TIMEOUT that isn't whole seconds up to a day stops the run before any gh call", async () => {
   for (const name of ["FACTORY_CLONE_TIMEOUT", "FACTORY_BUILD_TIMEOUT"]) {
-    for (const value of ["30m", "0", "-5", "1.5"]) {
+    for (const value of ["30m", "0", "-5", "1.5", "86401", "9".repeat(400)]) {
       const s = setup({ "composer.json": composerJson }, { env: { [name]: value } });
-      await assert.rejects(s.work(), (e: Error) => e instanceof StopError && e.message === `${name} must be a positive whole number of seconds, got "${value}"`);
+      await assert.rejects(s.work(), (e: Error) => e instanceof StopError && e.message === `${name} must be a whole number of seconds from 1 to 86400, got "${value}"`);
       assert.ok(!existsSync(join(s.fake, "gh-calls")), `${name}=${value}`);
     }
   }
@@ -906,7 +906,7 @@ function assertLeased(trace: string, buildTimeout = 1800) {
     if (!line.startsWith("call ")) continue;
     const [, name] = line.split(" ");
     const timeout =
-      name === "git" ? (/ (clone|fetch) /.test(line) ? LIMITS.network : LIMITS.local).timeout
+      name === "git" ? (/ (clone|fetch|checkout) /.test(line) ? LIMITS.network : LIMITS.local).timeout
       : name === "gh" ? LIMITS.gh.timeout
       : name === "tail" ? LIMITS.local.timeout
       : name === "run" ? LIMITS.agentStart.timeout
