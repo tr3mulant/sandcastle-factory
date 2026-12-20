@@ -1,4 +1,4 @@
-import type { RunResult } from "@ai-hero/sandcastle";
+import type { SandboxRunResult } from "@ai-hero/sandcastle";
 import { writeSync } from "node:fs";
 
 /** The Frontend Protocol major the --events stream speaks: its first line, and the schema in docs/frontend-protocol.schema.json. */
@@ -32,6 +32,9 @@ export type RunEvent =
     }
   | { type: "claim"; issue: string; claimed: true }
   | { type: "claim"; issue: string; claimed: false; reason: string }
+
+  /** The agent run moved to this Step. A Frontend shows a `name` it doesn't know as plain text. */
+  | { type: "step"; name: "sandbox" | "install" | "agent" }
   | { type: "install"; ok: boolean }
   | { type: "text"; text: string }
   | { type: "toolCall"; name: string; args: string }
@@ -56,21 +59,19 @@ export type RunEvent =
 /** How long one kind of subprocess call may run (`timeout`), and the lease the factory declares before it (`within`), in seconds. timeout < within. */
 export type Limit = { timeout: number; within: number };
 
-/** How long Sandcastle may take to start a container (its CONTAINER_START_TIMEOUT_MS), in seconds. */
-const CONTAINER_START = 120;
-
-/** How long the install hook may run inside the sandbox, in seconds. */
-export const INSTALL_TIMEOUT = 600;
-
-/** The limit per kind of call: git over the network, an image build or pull, local git and `tail`, `gh`, and the agent's idle timeout. FACTORY_CLONE_TIMEOUT and FACTORY_BUILD_TIMEOUT override the first two. */
+/**
+ * The limit per kind of call: git over the network, an image build or pull, local git and `tail`, `gh`, then the agent
+ * run's Steps: the sandbox's start, the install and the agent's idle timeout. FACTORY_CLONE_TIMEOUT and FACTORY_BUILD_TIMEOUT override the first two.
+ */
 export const LIMITS = {
   network: { timeout: 300, within: 360 },
   build: { timeout: 1800, within: 1860 },
   local: { timeout: 60, within: 90 },
   gh: { timeout: 60, within: 90 },
+  // Sandcastle's own timeouts: the worktree 30 s, the container 120 s, each git setup command 10 s, then gh auth setup-git.
+  sandbox: { timeout: 240, within: 300 },
+  install: { timeout: 600, within: 660 },
   agent: { timeout: 600, within: 900 },
-  // The agent run's first lease. Sandcastle prints nothing and starts its idle timer only once the container is up and the install hook is done.
-  agentStart: { timeout: CONTAINER_START + INSTALL_TIMEOUT + 600, within: CONTAINER_START + INSTALL_TIMEOUT + 900 },
 } satisfies Record<string, Limit>;
 
 /** Declares the lease for one call with this limit, right before it starts. Returns the call's timeout in ms. */
@@ -82,6 +83,9 @@ export function lease(limit: Limit): number {
 /** The last event of every run. */
 export type ResultEvent = Extract<RunEvent, { type: "result" }>;
 
+/** The console line for each Step. */
+const STEPS = { sandbox: "starting the sandbox", install: "installing dependencies", agent: "starting the agent" } as const;
+
 /** The longest tool argument a console line shows. */
 const MAX_ARGS = 120;
 
@@ -91,7 +95,7 @@ const MAX_ARGS = 120;
  * signals completion in both good cases, so without a signal it stopped before it finished.
  */
 export function resultEvent(
-  result: Pick<RunResult, "branch" | "commits" | "completionSignal" | "logFilePath">,
+  result: Pick<SandboxRunResult, "commits" | "completionSignal" | "logFilePath"> & { branch: string },
   { pr, blocked }: { pr?: string; blocked: boolean },
 ): ResultEvent {
   const { branch } = result;
@@ -142,6 +146,8 @@ export function render(event: RunEvent): string {
       }
     case "claim":
       return event.claimed ? `claimed #${event.issue}` : `#${event.issue} not claimed: ${event.reason}`;
+    case "step":
+      return STEPS[event.name];
     case "install":
       return event.ok ? "install ok" : "install failed, handed to the agent";
     case "text":

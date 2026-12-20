@@ -33,17 +33,23 @@ Stdout is only JSON lines, one event per line: `{"type": …, "ts": <ISO 8601 UT
   - `blocked`: the agent labeled the issue `ready-for-human`;
   - `failed`: with a `reason`. Past the claim it adds `resets` and `resetsAt` (Claude's usage-limit reset) and `kept` (the unpushed commits and uncommitted changes left behind) when there are any.
 
-Between them come `lease`, `message`, `build`, `claim`, `install`, `text` and `toolCall` events. The schema lists each one's fields.
+Between them come `lease`, `message`, `build`, `claim`, `step`, `install`, `text` and `toolCall` events. The schema lists each one's fields.
 
 ### Lease
 
 `{"type":"lease","ts":…,"within":<seconds>}` declares a Lease: `within` (a positive integer) is the longest silence on stdout until the next line. Every stdout line renews the current window; a `lease` sets its length. Stderr never counts.
 
-The factory emits one right after `version` and at the start of each phase (setup, build, agent, PR). In practice that is right before every subprocess call it times out, and before the agent run, with a `within` longer than that call's timeout. So a slow step ends in `result` `failed` with a reason, and only a factory that is itself stuck lets the lease run out.
+The factory emits one right after `version` and at the start of each phase (setup, build, agent, PR). In practice that is right before every subprocess call it times out, and before each [Step](#step) of the agent run, with a `within` longer than that call's or Step's timeout. So a slow call ends in `result` `failed` with a reason, and only a factory that is itself stuck lets the lease run out.
 
-A Frontend clamps `within` to its own maximum, and may still cap a run's total time. With the default timeouts the longest `within` is 1860 s, before an image build. Raising `FACTORY_BUILD_TIMEOUT` or `FACTORY_CLONE_TIMEOUT` raises it to that value plus 60 s. A maximum below it kills a slow step as hung before the factory's own timeout can fail it with a reason.
+A Frontend clamps `within` to its own maximum, and may still cap a run's total time. With the default timeouts the longest `within` is 1860 s, before an image build. Raising `FACTORY_BUILD_TIMEOUT` or `FACTORY_CLONE_TIMEOUT` raises it to that value plus 60 s. A maximum below it kills a slow call as hung before the factory's own timeout can fail it with a reason.
 
 Stderr is a log for the dev: git, npm, Sandcastle and the factory's own lines, as free text. A Frontend may show or save it and must never parse it: its wording can change in any release without a major bump. Everything a Frontend acts on is on stdout.
+
+### Step
+
+The agent run goes through Steps, in order: `sandbox` (start the container), `install` (the Target Repo's install commands) and `agent`. Each starts with `{"type":"step","ts":…,"name":…}`, then a `lease` sized to that Step alone. With no install commands there is no `install` Step and no `install` event. Otherwise `install` `{ok}` comes when the install ends, before `step` `agent`.
+
+A later release may add a Step. A Frontend shows a `name` it doesn't know as plain text.
 
 ## Version check
 

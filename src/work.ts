@@ -1,4 +1,4 @@
-import { claudeCode, type run } from "@ai-hero/sandcastle";
+import { claudeCode, type CreateSandboxOptions, type Sandbox, type SandboxRunResult } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
-import { emit, INSTALL_TIMEOUT, lease, LIMITS, type Limit, plural, resultEvent, type ResultEvent } from "./events.ts";
+import { emit, lease, LIMITS, type Limit, plural, resultEvent, type ResultEvent } from "./events.ts";
 import { resetsAt, runFailure, type RunFailure } from "./run-failure.ts";
-import { installHook, mergePackageList, planRun } from "./run-plan.ts";
+import { installScript, mergePackageList, planRun } from "./run-plan.ts";
 import { isStop, type Stop } from "./stop.ts";
 import { parseTarget } from "./target.ts";
 
@@ -16,7 +16,8 @@ import { parseTarget } from "./target.ts";
 export class StopError extends Error {}
 
 export type Deps = {
-  run: typeof run;
+  /** Sandcastle's createSandbox(), on a worktree of its own. */
+  createSandbox: (options: CreateSandboxOptions) => Promise<Sandbox>;
 
   /** Where Target Repos are cloned from, as <gitBaseUrl>/<owner>/<repo>.git. */
   gitBaseUrl?: string;
@@ -298,7 +299,7 @@ export async function work(args: readonly string[], env: Record<string, string |
   if (plan.base.devcontainer && !existsSync(devcontainer)) throw new StopError("node_modules/.bin/devcontainer is missing: run `npm ci` in the factory checkout");
 
   // The Claim Gate and the claim, on the host before anything slow, so the caller knows the claim
-  // before an image build or install hook can fail. The gate refuses unless a human approved the
+  // before an image build or install can fail. The gate refuses unless a human approved the
   // issue (ready-for-agent) and nobody has claimed it (no assignee); any gh failure refuses too.
   // ponytail: a gh failure partway through the edit (unverified whether gh makes one API call or
   // several) would leave a partial claim reported as refused; check the issue after a failed edit if it bites.
@@ -313,11 +314,13 @@ export async function work(args: readonly string[], env: Record<string, string |
   }
   emit({ type: "claim", issue, claimed: true });
 
+  // Set once the sandbox is closed: Sandcastle kept its worktree for uncommitted changes.
+  let dirty = false;
   try {
     return await buildAndRun();
   } catch (error) {
     // Past the claim, any failure hands the issue back, so it's never left claimed by a dead run.
-    return failedAfterClaim(runFailure(error));
+    return failedAfterClaim(runFailure(error, dirty));
   }
 
   /**
@@ -375,74 +378,10 @@ export async function work(args: readonly string[], env: Record<string, string |
       hint: plan.image.packages.length ? `If the failure is in the Package List layer, edit ${at(plan.image.packageList)}` : undefined,
     });
 
-    // The install's outcome, read once the hooks are done: at the agent's first event, or when the
-    // run ends without one. Not if the sandbox never started, since nothing was installed.
-    let installReported = false;
-    const reportInstall = () => {
-      if (installReported || !existsSync(at(plan.run.started.host))) return;
-      installReported = true;
-      if (plan.run.installCommands.length) emit({ type: "install", ok: !existsSync(at(plan.run.installFailed.host)) });
-    };
-
-    // Sandcastle resets its idle timer on every line the agent prints, most of which aren't relayed: renew the lease at most once a minute.
-    lease(LIMITS.agentStart);
-    let renewed = Date.now();
-    const result = await deps.run({
-      name: `${repo}#${issue}`,
-      idleTimeoutSeconds: LIMITS.agent.timeout,
-      cwd: clone,
-      // Tokens are passed explicitly: Sandcastle only forwards variables named in the Target
-      // Repo's .sandcastle/.env, and we keep that file out of Target Repos.
-      sandbox: docker({
-        imageName: plan.image.name,
-        env: { GH_TOKEN: plan.target.ghToken },
-        mounts: [{ hostPath: runDir, sandboxPath: plan.run.dir.sandbox }],
-      }),
-      agent: claudeCode("claude-opus-5-5", { env: { CLAUDE_CODE_OAUTH_TOKEN: plan.target.claudeToken } }),
-      promptFile: PROMPT,
-      // A file, so the run keeps a log; its agent events also reach the console as plain lines.
-      logging: {
-        type: "file",
-        path: join(clone, ".sandcastle/logs", `${branch.replace("/", "-")}.log`),
-        onAgentStreamEvent: (event) => {
-          reportInstall();
-          if (event.type === "text") {
-            // The signal is for Sandcastle, not the dev.
-            const text = event.message.replaceAll(COMPLETION_SIGNAL, "");
-            if (text.trim()) emit({ type: "text", text });
-          }
-          else if (event.type === "toolCall") emit({ type: "toolCall", name: event.name, args: event.formattedArgs });
-          if (Date.now() - renewed > 60_000) {
-            lease(LIMITS.agent);
-            renewed = Date.now();
-          }
-        },
-      },
-      promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: plan.run.record.sandbox, INSTALL_FAILED: plan.run.installFailed.sandbox, SIGNATURE: plan.target.signature },
-      maxIterations: 1,
-      completionSignal: COMPLETION_SIGNAL,
-      // The agent commits on this branch, pushes it and opens a PR. main is protected: PRs only.
-      // Sandcastle works in its own worktree, so the clone's working tree is never touched.
-      branchStrategy: { type: "branch", branch, baseBranch: "origin/HEAD" },
-      hooks: {
-        sandbox: {
-          // Sandbox hooks run in parallel, so each entry chains its own steps with &&.
-          onSandboxReady: [
-            // The marker first, so it's there however setup ends; setup-git lets git push over HTTPS with GH_TOKEN.
-            { command: `touch ${plan.run.started.sandbox} && gh auth setup-git` },
-            ...(plan.run.installCommands.length ? [{ command: installHook(plan.run.installCommands, plan.run.dir.sandbox), timeoutMs: INSTALL_TIMEOUT * 1000 }] : []),
-          ],
-        },
-      },
-    }).catch((error) => {
-      reportInstall();
-      // Sandcastle's errors don't say whether the container came up, so the sandbox's own marker does.
-      // It may not be the image (a branch conflict, Docker down), so the hint stays an "if".
-      if (!existsSync(at(plan.run.started.host)) && !fresh) {
-        emit({ type: "message", level: "error", text: `The sandbox didn't start. If the error above is about the image, rebuild it from scratch:\n  ${freshCommand}` });
-      }
-      throw error;
-    }).finally(() => {
+    let result: SandboxRunResult;
+    try {
+      result = await runAgent();
+    } finally {
       // Also after failed or blocked runs, so the next image keeps what this one was missing.
       // The agent can replace the record with a symlink (to a host file, /dev/zero, ...): read only a regular file.
       const isFile = lstatSync(record, { throwIfNoEntry: false })?.isFile();
@@ -453,8 +392,7 @@ export async function work(args: readonly string[], env: Record<string, string |
         writeFileSync(at(plan.image.packageList), merged.list);
         emit({ type: "message", level: "info", text: `added to Package List: ${merged.added.join(" ")}` });
       }
-    });
-    reportInstall();
+    }
 
     let pr: string | undefined;
     try {
@@ -463,7 +401,6 @@ export async function work(args: readonly string[], env: Record<string, string |
     } catch (error) {
       emit({ type: "message", level: "warning", text: `can't look up the PR for ${branch}: ${(error as Error).message.trim()}` });
     }
-    const dirty = Boolean(result.preservedWorktreePath);
     const log = result.logFilePath ? { log: result.logFilePath } : {};
     // The agent marks itself blocked with ready-for-human. A failed lookup fails the run: its status would be a guess.
     let blocked = false;
@@ -475,9 +412,92 @@ export async function work(args: readonly string[], env: Record<string, string |
         return failedAfterClaim({ kind: "other", agent: false, reason: `can't check whether #${issue} is blocked: ${(error as Error).message.trim()}`, dirty }, log);
       }
     }
-    const event = resultEvent(result, { pr, blocked });
+    const event = resultEvent({ ...result, branch }, { pr, blocked });
     if (event.outcome !== "failed") return event;
     // Returned, so the claim succeeded: the agent stopped on its own before finishing.
     return failedAfterClaim({ kind: "other", agent: true, reason: event.reason, dirty }, log);
+  }
+
+  /** The agent run, one Step at a time, each announced and leased: start the sandbox, install, run the agent. Closes the sandbox whatever happens. */
+  async function runAgent(): Promise<SandboxRunResult> {
+    emit({ type: "step", name: "sandbox" });
+    lease(LIMITS.sandbox);
+    let sandbox: Sandbox;
+    try {
+      sandbox = await deps.createSandbox({
+        // The agent commits on this branch, pushes it and opens a PR. main is protected: PRs only.
+        // Sandcastle works in its own worktree, so the clone's working tree is never touched.
+        branch,
+        baseBranch: "origin/HEAD",
+        cwd: clone,
+        // Tokens are passed explicitly: Sandcastle only forwards variables named in the Target
+        // Repo's .sandcastle/.env, and we keep that file out of Target Repos.
+        sandbox: docker({
+          imageName: plan.image.name,
+          env: { GH_TOKEN: plan.target.ghToken },
+          mounts: [{ hostPath: runDir, sandboxPath: plan.run.dir.sandbox }],
+        }),
+        // Lets git push over HTTPS with GH_TOKEN.
+        hooks: { sandbox: { onSandboxReady: [{ command: "gh auth setup-git" }] } },
+      });
+    } catch (error) {
+      // It may not be the image (a branch conflict, Docker down), so the hint stays an "if".
+      if (!fresh) emit({ type: "message", level: "error", text: `The sandbox didn't start. If the error above is about the image, rebuild it from scratch:\n  ${freshCommand}` });
+      throw error;
+    }
+    try {
+      if (plan.run.installCommands.length) {
+        emit({ type: "step", name: "install" });
+        const signal = AbortSignal.timeout(lease(LIMITS.install));
+        // A failed install never stops the run: the prompt hands INSTALL_FAILED to the agent.
+        const ok = await sandbox.exec(installScript(plan.run.installCommands, plan.run.dir.sandbox), { signal }).then(
+          ({ exitCode }) => exitCode === 0,
+          (error) => {
+            if (!signal.aborted) throw error;
+            appendFileSync(at(plan.run.installFailed.host), `install timed out after ${LIMITS.install.timeout} s\n`);
+            return false;
+          },
+        );
+        emit({ type: "install", ok });
+      }
+
+      emit({ type: "step", name: "agent" });
+      // Sandcastle resets its idle timer on every line the agent prints, most of which aren't relayed: renew the lease at most once a minute.
+      lease(LIMITS.agent);
+      let renewed = Date.now();
+      return await sandbox.run({
+        name: `${repo}#${issue}`,
+        idleTimeoutSeconds: LIMITS.agent.timeout,
+        agent: claudeCode("claude-opus-5-5", { env: { CLAUDE_CODE_OAUTH_TOKEN: plan.target.claudeToken } }),
+        promptFile: PROMPT,
+        // A file, so the run keeps a log; its agent events also reach the console as plain lines.
+        logging: {
+          type: "file",
+          path: join(clone, ".sandcastle/logs", `${branch.replace("/", "-")}.log`),
+          onAgentStreamEvent: (event) => {
+            if (event.type === "text") {
+              // The signal is for Sandcastle, not the dev.
+              const text = event.message.replaceAll(COMPLETION_SIGNAL, "");
+              if (text.trim()) emit({ type: "text", text });
+            }
+            else if (event.type === "toolCall") emit({ type: "toolCall", name: event.name, args: event.formattedArgs });
+            if (Date.now() - renewed > 60_000) {
+              lease(LIMITS.agent);
+              renewed = Date.now();
+            }
+          },
+        },
+        promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: plan.run.record.sandbox, INSTALL_FAILED: plan.run.installFailed.sandbox, SIGNATURE: plan.target.signature },
+        maxIterations: 1,
+        completionSignal: COMPLETION_SIGNAL,
+      });
+    } finally {
+      // A failed close only warns: it mustn't hide the run's own result or error.
+      try {
+        dirty = Boolean((await sandbox.close()).preservedWorktreePath);
+      } catch (error) {
+        emit({ type: "message", level: "warning", text: `can't close the sandbox: ${(error as Error).message.trim()}` });
+      }
+    }
   }
 }

@@ -11,6 +11,7 @@
     { "$ref": "#/$defs/buildFailed" },
     { "$ref": "#/$defs/claimed" },
     { "$ref": "#/$defs/notClaimed" },
+    { "$ref": "#/$defs/step" },
     { "$ref": "#/$defs/install" },
     { "$ref": "#/$defs/text" },
     { "$ref": "#/$defs/toolCall" },
@@ -115,8 +116,19 @@
         "reason": { "type": "string" }
       }
     },
+    "step": {
+      "description": "The agent run moved to this Step, right before its `lease`: `sandbox` (start the sandbox), `install` (only when the Target Repo has install commands), then `agent`.",
+      "type": "object",
+      "required": ["type", "ts", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "step" },
+        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "name": { "description": "`sandbox`, `install` or `agent`. A later release may add a Step: a Frontend shows a name it doesn't know as plain text.", "type": "string", "examples": ["sandbox", "install", "agent"] }
+      }
+    },
     "install": {
-      "description": "Whether the Target Repo's install commands succeeded in the sandbox.",
+      "description": "Whether the Target Repo's install commands succeeded in the sandbox, when the `install` Step ends.",
       "type": "object",
       "required": ["type", "ts", "ok"],
       "additionalProperties": false,

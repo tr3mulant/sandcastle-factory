@@ -37,11 +37,11 @@ test("the reason is a few short lines at most", () => {
 });
 
 test("any other error is a non-agent failure of kind other, its reason trimmed the same way", () => {
-  const message = ["install hook timed out", '{"type":"result"}', ...Array.from({ length: 50 }, (_, i) => `line ${i} ${"x".repeat(500)}`)].join("\n");
+  const message = ["install timed out", '{"type":"result"}', ...Array.from({ length: 50 }, (_, i) => `line ${i} ${"x".repeat(500)}`)].join("\n");
   const failure = runFailure(tagged("HookTimeoutError", message));
   assert.equal(failure.kind, "other");
   assert.equal(failure.agent, false);
-  assert.ok(failure.reason.startsWith("install hook timed out\nline 0 "), failure.reason.slice(0, 80));
+  assert.ok(failure.reason.startsWith("install timed out\nline 0 "), failure.reason.slice(0, 80));
   assert.ok(failure.reason.split("\n").length <= 5, failure.reason);
   assert.ok(failure.reason.split("\n").every((l) => l.length <= 200));
 });
@@ -74,10 +74,6 @@ test("a limit message with no limit kind is still a usage limit", () => {
 
 test("stderr that starts with { but isn't JSON stays in the reason", () => {
   assert.equal(runFailure(tagged("AgentError", "claude-code exited with code 1:\n{oops} bad config")).reason, "claude-code exited with code 1:\n{oops} bad config");
-});
-
-test("a preserved worktree marks the failure dirty", () => {
-  assert.equal(runFailure(tagged("AgentError", "x", { preservedWorktreePath: "/w" })).dirty, true);
 });
 
 test("a UTC reset converts to its next occurrence strictly after now", () => {

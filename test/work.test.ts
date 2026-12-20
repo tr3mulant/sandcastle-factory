@@ -1,11 +1,11 @@
-// work() against real git and fake docker, devcontainer and Sandcastle run: no daemon, network or tokens.
+// work() against real git and fake docker, devcontainer and Sandcastle sandbox: no daemon, network or tokens.
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { RunOptions } from "@ai-hero/sandcastle";
+import type { CreateSandboxOptions, Sandbox, SandboxRunOptions } from "@ai-hero/sandcastle";
 import { eventsTo, exitCode, jsonLine, LIMITS, type ResultEvent } from "../src/events.ts";
 import { CREDENTIALS, type Deps, resultOf, StopError, work } from "../src/work.ts";
 import { DEFAULT_SIGNATURE } from "../src/target.ts";
@@ -57,8 +57,16 @@ printf 'call %s\\n' "$(basename "$0") $*" >> '${trace}'
 exec '${execFileSync("sh", ["-c", `command -v ${command}`], { encoding: "utf8" }).trim()}' "$@"
 `;
 
-// What Sandcastle's run() returns, as far as work() reads it.
-const RETURNED = { branch: "agent/issue-7", commits: [], completionSignal: "<promise>COMPLETE</promise>" };
+// What Sandcastle's sandbox.run() returns, as far as work() reads it.
+const RETURNED = { commits: [], completionSignal: "<promise>COMPLETE</promise>" };
+
+/** What each call on the fake Sandbox does; an unset one succeeds. exec resolves to the install's exit code. */
+type Box = {
+  create?: () => void;
+  exec?: (signal: AbortSignal) => Promise<number>;
+  run?: (options: SandboxRunOptions) => object | Promise<object>;
+  close?: () => object;
+};
 
 const composerJson = JSON.stringify({ require: { php: "^8.4" } });
 
@@ -90,12 +98,36 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
     mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
     writeFileSync(join(root, "node_modules/.bin/devcontainer"), FAKE, { mode: 0o755 });
   }
-  const runs: RunOptions[] = [];
+  // Each Sandbox call but close is recorded in the trace, where --events lines interleave with it.
+  const trace = (call: string) => appendFileSync(join(fake, "trace"), `call ${call}\n`);
+  const box: Box = {};
+  const created: CreateSandboxOptions[] = [];
+  const execs: string[] = [];
+  const runs: SandboxRunOptions[] = [];
+  let closes = 0;
   const deps: Deps = {
-    run: (async (options: RunOptions) => {
-      runs.push(options);
-      return RETURNED;
-    }) as unknown as Deps["run"],
+    createSandbox: async (options) => {
+      trace("createSandbox");
+      created.push(options);
+      box.create?.();
+      return {
+        branch: options.branch,
+        exec: async (command: string, { signal }: { signal: AbortSignal }) => {
+          trace("exec");
+          execs.push(command);
+          return { stdout: "", stderr: "", exitCode: box.exec ? await box.exec(signal) : 0 };
+        },
+        run: async (o: SandboxRunOptions) => {
+          trace("run");
+          runs.push(o);
+          return box.run ? box.run(o) : RETURNED;
+        },
+        close: async () => {
+          closes++;
+          return box.close?.() ?? {};
+        },
+      } as unknown as Sandbox;
+    },
     gitBaseUrl: `file://${dir}/remotes`,
     root,
   };
@@ -107,7 +139,11 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
     bin,
     clone,
     fake,
+    box,
+    created,
+    execs,
     runs,
+    closes: () => closes,
     deps,
     work: (...args: string[]) => {
       const go = () => work(["acme/widget-api", "7", ...args], fullEnv, deps);
@@ -151,8 +187,12 @@ test("a run clones the Target Repo, builds its image and starts Sandcastle", asy
   assert.match(dockerfile, /useradd .*agent/);
   assert.match(s.calls()[0], /^docker build -t sandcastle:acme__widget-api .* -f - .*\.overrides\/acme__widget-api$/);
   assert.equal(s.runs.length, 1);
+  const [created] = s.created;
+  assert.equal(created.cwd, s.clone);
+  assert.equal(created.branch, "agent/issue-7");
+  assert.equal(created.baseBranch, "origin/HEAD");
+  assert.equal(created.sandbox.name, "docker");
   const [options] = s.runs;
-  assert.equal(options.cwd, s.clone);
   assert.deepEqual(options.promptArgs, {
     ISSUE_NUMBER: "7",
     PACKAGES_ADDED: "/home/agent/.factory-run/packages-added",
@@ -160,8 +200,6 @@ test("a run clones the Target Repo, builds its image and starts Sandcastle", asy
     SIGNATURE: DEFAULT_SIGNATURE,
   });
   assert.match(String(options.promptFile), /\/prompts\/work-issue\.md$/);
-  assert.deepEqual(options.branchStrategy, { type: "branch", branch: "agent/issue-7", baseBranch: "origin/HEAD" });
-  assert.equal(options.sandbox.name, "docker");
 });
 
 test("the prompt gets --signature verbatim, or the default with --events alone, in either mode", async () => {
@@ -185,10 +223,10 @@ test("an empty --signature stops the run before the Claim Gate", async () => {
 test("a second run fetches instead of cloning, and merges the agent's packages into the Package List", async () => {
   const s = setup({ "composer.json": composerJson });
   await s.work();
-  s.deps.run = (async () => {
+  s.box.run = () => {
     writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/packages-added"), "libpng-dev\n");
     return RETURNED;
-  }) as unknown as Deps["run"];
+  };
   await s.work();
   assert.equal(readFileSync(join(s.root, ".overrides/acme__widget-api/packages"), "utf8"), "libpng-dev\n");
 });
@@ -203,18 +241,16 @@ test("git uses the factory's token even when a credential helper is scoped to gi
   assert.match(out, /^password=factory$/m);
 });
 
-const hookCommands = (options: RunOptions) => (options.hooks?.sandbox?.onSandboxReady ?? []).map((h) => h.command).join("\n");
-
 test("B1: a lockfile over 1 MB is still read, so its install runs", async () => {
   const s = setup({ "package.json": "{}", "package-lock.json": JSON.stringify({ pad: "x".repeat(2 * 1024 * 1024) }) });
   await s.work();
-  assert.match(hookCommands(s.runs[0]), /'npm ci'/);
+  assert.match(s.execs.join("\n"), /'npm ci'/);
 });
 
 test("B1: a missing lockfile is still missing, so there's no install", async () => {
   const s = setup({ "package.json": "{}" });
   await s.work();
-  assert.doesNotMatch(hookCommands(s.runs[0]), /npm ci/);
+  assert.deepEqual(s.execs, []);
 });
 
 test("B1: a file over the 64 MiB cap stops the run and names the file", async () => {
@@ -308,13 +344,12 @@ test("P2: a failed devcontainer build names the devcontainer's image", async () 
   assert.match((await failedBuild(s)).error, /image build failed twice for sandcastle-base:acme__widget-api\./);
 });
 
-// The run's console.error lines while work() runs, with run rejecting after an optional step.
-async function failedRun(step: (root: string) => void) {
+// The run's console.error lines while work() runs, with the sandbox failing to start or the agent failing.
+async function failedRun(at: "create" | "run") {
   const s = setup({ "composer.json": composerJson });
-  s.deps.run = (async () => {
-    step(s.root);
-    throw new Error("agent failed");
-  }) as unknown as Deps["run"];
+  s.box[at] = () => {
+    throw new Error("failed");
+  };
   const error = mock.method(console, "error", () => {});
   try {
     assert.equal((await s.work()).outcome, "failed");
@@ -325,18 +360,11 @@ async function failedRun(step: (root: string) => void) {
 }
 
 test("P2: the --fresh hint shows when the sandbox never started", async () => {
-  assert.match(await failedRun(() => {}), /The sandbox didn't start\. If the error above is about the image, rebuild it from scratch:\n  npm run work -- acme\/widget-api 7 --fresh/);
+  assert.match(await failedRun("create"), /The sandbox didn't start\. If the error above is about the image, rebuild it from scratch:\n  npm run work -- acme\/widget-api 7 --fresh/);
 });
 
 test("P2: no --fresh hint when the sandbox started and the run failed later", async () => {
-  const logged = await failedRun((root) => writeFileSync(join(root, ".overrides/acme__widget-api/.run/sandbox-started"), ""));
-  assert.doesNotMatch(logged, /--fresh/);
-});
-
-test("P2: the sandbox marks itself started, in the folder the host checks", async () => {
-  const s = setup({ "composer.json": composerJson });
-  await s.work();
-  assert.match(hookCommands(s.runs[0]), /^touch \/home\/agent\/\.factory-run\/sandbox-started && gh auth setup-git$/m);
+  assert.doesNotMatch(await failedRun("run"), /--fresh/);
 });
 
 test("P3: --fresh pulls an image-only devcontainer's image before building it", async () => {
@@ -403,10 +431,10 @@ test("a run deletes local agent/* branches whose newest PR is merged or closed, 
     "feature/x": [{ number: 15, state: "MERGED" }],
   });
   let atRun: string[] = [];
-  s.deps.run = (async () => {
+  s.box.run = () => {
     atRun = s.branches();
     return RETURNED;
-  }) as unknown as Deps["run"];
+  };
   const out = await logged(() => s.work());
   // The run's own issue 7 starts fresh from origin/HEAD: its closed branch is gone before Sandcastle runs.
   assert.deepEqual(atRun, ["agent/issue-3", "agent/issue-4", "feature/x", "main"]);
@@ -455,16 +483,16 @@ test("a finished agent/* branch with commits its PR never got is kept", async ()
 
 const LIMIT = "claude-code exited with code 1:\nYou've hit your 5-hour limit · resets 7am (UTC)";
 
-type Failed = { message?: string; tag?: string; commits?: number; issue?: object; prs?: object[]; fields?: object; breakClone?: boolean; ghFail?: string; events?: boolean; args?: string[] };
+type Failed = { message?: string; tag?: string; at?: "create" | "run"; commits?: number; issue?: object; prs?: object[]; preserved?: boolean; breakClone?: boolean; ghFail?: string; events?: boolean; args?: string[] };
 
 /**
- * A claimed run whose agent makes `commits` commits on agent/issue-7 (unpushed) and then fails with `tag`.
- * `prs`: the branch's PRs; `breakClone`: the clone is gone by the hand-back, so git can't count;
+ * A claimed run whose agent makes `commits` commits on agent/issue-7 (unpushed) and then fails with `tag`, in the sandbox
+ * call `at` (default run). `preserved`: closing the sandbox kept its worktree. `prs`: the branch's PRs; `breakClone`: the clone is gone by the hand-back, so git can't count;
  * `issue`: the issue as the agent left it; `ghFail`: the gh command that fails after the claim;
  * `events`: --events mode; `args`: extra flags for the run. Returns the failed result, its reason, exit code and resetsAt, the
  * console.error lines, the gh calls after the claim and the comment posted.
  */
-async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, issue, prs, fields, breakClone, ghFail, events, args = [] }: Failed = {}) {
+async function runFailed({ message = LIMIT, tag = "AgentError", at = "run", commits = 0, issue, prs, preserved, breakClone, ghFail, events, args = [] }: Failed = {}) {
   const s = setup({ "composer.json": composerJson });
   s.deps.events = events;
   let claimCalls = 0;
@@ -472,7 +500,8 @@ async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, iss
     mkdirSync(join(s.fake, "prs/agent"), { recursive: true });
     writeFileSync(join(s.fake, "prs/agent/issue-7"), JSON.stringify(prs.map((pr) => ({ headRepositoryOwner: { login: "acme" }, ...pr }))));
   }
-  s.deps.run = (async () => {
+  if (preserved) s.box.close = () => ({ preservedWorktreePath: "/host/worktree" });
+  s.box[at] = () => {
     claimCalls = s.faked("gh-calls").trim().split("\n").length;
     if (issue) writeFileSync(join(s.fake, "issue"), JSON.stringify(issue));
     if (ghFail) writeFileSync(join(s.fake, "fail-cmd"), ghFail);
@@ -482,17 +511,16 @@ async function runFailed({ message = LIMIT, tag = "AgentError", commits = 0, iss
       const tip = execFileSync("git", ["-C", s.clone, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-p", "agent/issue-7", "-m", `work ${i}`, "agent/issue-7^{tree}"], { encoding: "utf8" }).trim();
       execFileSync("git", ["-C", s.clone, "branch", "-f", "agent/issue-7", tip]);
     }
-    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
     if (breakClone) rmSync(join(s.clone, ".git"), { recursive: true });
-    throw sandcastleError(tag, message, fields);
-  }) as unknown as Deps["run"];
+    throw sandcastleError(tag, message);
+  };
   let result: ResultEvent | undefined;
   const out = await logged(async () => (result = await s.work(...args)));
   assert.equal(result!.outcome, "failed");
   const failed = result as Extract<ResultEvent, { outcome: "failed" }>;
   const ghCalls = s.faked("gh-calls").trim().split("\n").slice(claimCalls);
   const comment = existsSync(join(s.fake, "comment")) ? s.faked("comment") : undefined;
-  return { stop: failed.reason, exitCode: exitCode(failed), resetsAt: failed.resetsAt, result, error: out.error.join("\n"), ghCalls, comment };
+  return { stop: failed.reason, exitCode: exitCode(failed), resetsAt: failed.resetsAt, result, error: out.error.join("\n"), ghCalls, comment, closes: s.closes() };
 }
 
 test("a usage limit hands the issue back, comments, and stops with a short message", async () => {
@@ -604,9 +632,9 @@ test("a gh failure in the gate or the claim is a refusal with gh's error", async
 
 test("a sandbox that never starts after the claim hands the issue back", async () => {
   const s = setup({ "composer.json": composerJson });
-  s.deps.run = (async () => {
+  s.box.create = () => {
     throw sandcastleError("DockerError", "docker daemon not running");
-  }) as unknown as Deps["run"];
+  };
   let result: ResultEvent | undefined;
   await logged(async () => (result = await s.work()));
   assert.match(result?.outcome === "failed" ? result.reason : "", /^run failed after claiming\. #7 handed back;/);
@@ -644,25 +672,26 @@ test("a failed commit count doesn't stop the hand-back", async () => {
   assert.match(r.stop, /#7 handed back; unknown number of unpushed commits on agent\/issue-7\./);
 });
 
-test("uncommitted changes Sandcastle kept are reported", async () => {
-  const r = await runFailed({ fields: { preservedWorktreePath: "/host/worktree" } });
+test("a failed agent run still closes the sandbox, and uncommitted changes it kept are reported", async () => {
+  const r = await runFailed({ preserved: true });
+  assert.equal(r.closes, 1);
   assert.match(r.comment!, /uncommitted changes kept in Sandcastle's worktree/);
   assert.doesNotMatch(r.comment!, /\/host\/worktree/);
 });
 
 test("a hook timeout after the claim hands the issue back and doesn't call it an agent failure", async () => {
-  const r = await runFailed({ tag: "HookTimeoutError", message: "Hook timed out after 600000ms" });
+  const r = await runFailed({ tag: "HookTimeoutError", message: "Hook timed out after 600000ms", at: "create" });
   assert.equal(r.stop, "run failed after claiming. #7 handed back; no unpushed commits on agent/issue-7. Rerun: npm run work -- acme/widget-api 7");
   assert.ok(r.ghCalls.includes("issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent"), r.ghCalls.join("\n"));
   assert.match(r.comment!, /^## Run failed after claiming$/m);
   assert.match(r.comment!, /Hook timed out after 600000ms/);
   assert.doesNotMatch(r.stop + r.comment!, /[Aa]gent run failed/);
-  // One line from main, like the agent path: nothing else on stderr, no stack.
-  assert.equal(r.error, "");
+  // No stack: past the --fresh hint, the one line comes from main, like the agent path.
+  assert.doesNotMatch(r.error, /\n\s+at /);
 });
 
 test("a failed gh auth setup-git after the claim hands the issue back", async () => {
-  const r = await runFailed({ tag: "ExecError", message: "Command failed: gh auth setup-git" });
+  const r = await runFailed({ tag: "ExecError", message: "Command failed: gh auth setup-git", at: "create" });
   assert.match(r.stop, /^run failed after claiming\. #7 handed back;/);
   assert.match(r.comment!, /gh auth setup-git/);
 });
@@ -675,11 +704,10 @@ test("a non-agent failure after the agent opened its PR leaves the issue claimed
   assert.match(r.comment!, /^Review PR #12\.$/m);
 });
 
-test("a run prints its build, claim and install, then relays the agent's tool calls and prose (minus the completion signal) but not raw lines", async () => {
+test("a run prints its build, claim, Steps and install, then relays the agent's tool calls and prose (minus the completion signal) but not raw lines", async () => {
   const s = setup({ "package.json": "{}", "package-lock.json": "{}" });
-  s.deps.run = (async (options: RunOptions) => {
-    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
-    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/install-failed"), "npm ci exited with status 1\n");
+  s.box.exec = async () => 1;
+  s.box.run = (options) => {
     assert.equal(options.logging?.type, "file");
     const send = options.logging.type === "file" ? options.logging.onAgentStreamEvent! : () => {};
     const timestamp = new Date();
@@ -688,7 +716,7 @@ test("a run prints its build, claim and install, then relays the agent's tool ca
     send({ type: "text", message: "All done.\n\n<promise>COMPLETE</promise>", iteration: 1, timestamp });
     send({ type: "text", message: "<promise>COMPLETE</promise>", iteration: 1, timestamp });
     return RETURNED;
-  }) as unknown as Deps["run"];
+  };
   const prose: string[] = [];
   const write = mock.method(process.stdout, "write", (chunk: string) => prose.push(chunk) > 0);
   const out = await logged(() => s.work()).finally(() => write.mock.restore());
@@ -696,7 +724,10 @@ test("a run prints its build, claim and install, then relays the agent's tool ca
     "claimed #7",
     "building image sandcastle:acme__widget-api (a first build can take a few minutes)",
     "image ready: sandcastle:acme__widget-api",
+    "starting the sandbox",
+    "installing dependencies",
     "install failed, handed to the agent",
+    "starting the agent",
     "▸ Bash: npm test",
   ]);
   assert.equal(prose.join(""), "All done.\n\n");
@@ -727,13 +758,12 @@ async function runReturned({ signal, issue, prs, events }: { signal?: string; is
     mkdirSync(join(s.fake, "prs/agent"), { recursive: true });
     writeFileSync(join(s.fake, "prs/agent/issue-7"), JSON.stringify(prs.map((pr) => ({ headRepositoryOwner: { login: "acme" }, ...pr }))));
   }
-  s.deps.run = (async () => {
+  s.box.run = () => {
     claimCalls = s.faked("gh-calls").trim().split("\n").length;
     if (issue) writeFileSync(join(s.fake, "issue"), JSON.stringify(issue));
     execFileSync("git", ["-C", s.clone, "branch", "agent/issue-7", "origin/HEAD"]);
-    writeFileSync(join(s.root, ".overrides/acme__widget-api/.run/sandbox-started"), "");
-    return { branch: "agent/issue-7", commits: [], logFilePath: "/host/l.log", ...(signal ? { completionSignal: signal } : {}) };
-  }) as unknown as Deps["run"];
+    return { commits: [], logFilePath: "/host/l.log", ...(signal ? { completionSignal: signal } : {}) };
+  };
   let result;
   await logged(async () => (result = await s.work()));
   const ghCalls = s.faked("gh-calls").trim().split("\n").slice(claimCalls);
@@ -785,10 +815,10 @@ test("a failed label lookup fails the run with gh's error, never a guessed statu
     const s = setup({ "composer.json": composerJson });
     s.deps.events = events;
     // Only after the claim: the Claim Gate's own issue view must pass.
-    s.deps.run = (async () => {
+    s.box.run = () => {
       writeFileSync(join(s.fake, "fail-cmd"), "issue view");
       return RETURNED;
-    }) as unknown as Deps["run"];
+    };
     let result: ResultEvent | undefined;
     await logged(async () => (result = await s.work()));
     assert.equal(result!.outcome, "failed");
@@ -799,11 +829,9 @@ test("a failed label lookup fails the run with gh's error, never a guessed statu
 test("the Claim Gate and the claim run on the host before the image build, then the claim is printed", async () => {
   const s = setup({ "composer.json": composerJson });
   let ghAtRun: string[] = [];
-  s.deps.run = (async (options: RunOptions) => {
-    s.runs.push(options);
+  s.box.create = () => {
     ghAtRun = s.faked("gh-calls").trim().split("\n");
-    return RETURNED;
-  }) as unknown as Deps["run"];
+  };
   const out = await logged(() => s.work());
   assert.deepEqual(ghAtRun.filter((c) => !c.startsWith("pr list")), [
     "issue view 7 --repo acme/widget-api --json labels,assignees --jq " + ghAtRun.find((c) => c.startsWith("issue view"))!.split(" --jq ")[1],
@@ -812,10 +840,8 @@ test("the Claim Gate and the claim run on the host before the image build, then 
   ]);
   const lines = out.log.filter((l) => !l.startsWith("detected") && !l.startsWith("using"));
   assert.deepEqual(lines.slice(0, 2), ["claimed #7", "building image sandcastle:acme__widget-api (a first build can take a few minutes)"]);
-  // Only git's credential setup stays in the sandbox: no gate, claim or marker there.
-  const hooks = hookCommands(s.runs[0]);
-  assert.match(hooks, /gh auth setup-git/);
-  assert.doesNotMatch(hooks, /gh issue|issue-claimed/);
+  // Only git's credential setup runs as the sandbox starts: no gate or claim there.
+  assert.deepEqual(s.created[0].hooks, { sandbox: { onSandboxReady: [{ command: "gh auth setup-git" }] } });
 });
 
 test("--events: a usage limit leaves the issue alone, exits 75, and the failed result carries resets and the kept work", async () => {
@@ -834,14 +860,14 @@ test("--events: a usage limit leaves the issue alone, exits 75, and the failed r
 });
 
 test("--events: a failure with nothing kept and no usage limit has neither resets nor kept", async () => {
-  const r = await runFailed({ tag: "HookTimeoutError", message: "Hook timed out after 600000ms", events: true });
+  const r = await runFailed({ tag: "HookTimeoutError", message: "Hook timed out after 600000ms", at: "create", events: true });
   assert.deepEqual(r.result, { type: "result", outcome: "failed", reason: "Hook timed out after 600000ms" });
   assert.equal(exitCode(r.result!), 1);
   assert.equal(r.comment, undefined);
 });
 
 test("--events: uncommitted changes Sandcastle kept are the kept work", async () => {
-  const r = await runFailed({ message: "boom", fields: { preservedWorktreePath: "/host/worktree" }, events: true });
+  const r = await runFailed({ message: "boom", preserved: true, events: true });
   assert.equal(r.result?.outcome === "failed" && r.result.kept, "no unpushed commits on agent/issue-7, uncommitted changes kept in Sandcastle's worktree");
 });
 
@@ -909,7 +935,9 @@ function assertLeased(trace: string, buildTimeout = 1800) {
       name === "git" ? (/ (clone|fetch|checkout) /.test(line) ? LIMITS.network : LIMITS.local).timeout
       : name === "gh" ? LIMITS.gh.timeout
       : name === "tail" ? LIMITS.local.timeout
-      : name === "run" ? LIMITS.agentStart.timeout
+      : name === "createSandbox" ? LIMITS.sandbox.timeout
+      : name === "exec" ? LIMITS.install.timeout
+      : name === "run" ? LIMITS.agent.timeout
       : buildTimeout;
     const before = lines[i - 1] ?? "";
     assert.ok(!before.startsWith("call ") && JSON.parse(before).type === "lease" && JSON.parse(before).within > timeout, `${line}\nafter: ${before}`);
@@ -917,20 +945,15 @@ function assertLeased(trace: string, buildTimeout = 1800) {
   return calls;
 }
 
-test("--events: every subprocess call and the agent run come right after a lease that outlasts their timeout", async () => {
+test("--events: every subprocess call and each Step of the agent run come right after a lease that outlasts their timeout", async () => {
   const s = setup({ ".devcontainer/devcontainer.json": devcontainerJson, "composer.json": composerJson });
   s.deps.events = true;
-  const run = s.deps.run;
-  s.deps.run = ((options: RunOptions) => {
-    appendFileSync(join(s.fake, "trace"), "call run\n");
-    return run(options);
-  }) as Deps["run"];
   await onPath(s.bin, async () => {
     await s.work();
     await s.work();
   });
   const calls = assertLeased(s.faked("trace"));
-  for (const call of [/^call git .* clone /, /^call git .* fetch /, /^call git .* for-each-ref /, /^call git .* ls-tree /, /^call git .* checkout /, /^call gh issue edit /, /^call devcontainer build /, /^call docker build /, /^call run$/, /^call gh pr list /]) {
+  for (const call of [/^call git .* clone /, /^call git .* fetch /, /^call git .* for-each-ref /, /^call git .* ls-tree /, /^call git .* checkout /, /^call gh issue edit /, /^call devcontainer build /, /^call docker build /, /^call createSandbox$/, /^call exec$/, /^call run$/, /^call gh pr list /]) {
     assert.ok(calls.some((c) => call.test(c)), `${call} in\n${calls.join("\n")}`);
   }
 });
@@ -942,4 +965,68 @@ test("--events: in a failed build, the retry and the tail of its log come right 
   const calls = assertLeased(s.faked("trace"));
   assert.equal(calls.filter((c) => c.startsWith("call docker build ")).length, 2);
   assert.ok(calls.some((c) => c.startsWith("call tail ")), calls.join("\n"));
+});
+
+/** The --events lines from `step sandbox` on, as `type` or `step <name>`, with each lease's `within`. */
+const fromSteps = (lines: string[]) => {
+  const events = lines.map((l) => JSON.parse(l)).map((e) => (e.type === "step" ? `step ${e.name}` : e.type === "lease" ? `lease ${e.within}` : e.type === "install" ? `install ${e.ok}` : e.type));
+  return events.slice(events.indexOf("step sandbox"));
+};
+
+test("--events: the agent run is step sandbox, step install, install, step agent, each Step with its own lease", async () => {
+  const s = setup({ "composer.json": composerJson });
+  s.deps.events = true;
+  await s.work();
+  assert.deepEqual(fromSteps(s.lines).slice(0, 8), [
+    "step sandbox", `lease ${LIMITS.sandbox.within}`,
+    "step install", `lease ${LIMITS.install.within}`, "install true",
+    "step agent", `lease ${LIMITS.agent.within}`,
+    "lease 90",
+  ]);
+  assert.equal(s.closes(), 1);
+});
+
+test("--events: with no install commands there is no install Step and no install event", async () => {
+  const s = setup({ "package.json": "{}" });
+  s.deps.events = true;
+  await s.work();
+  assert.deepEqual(fromSteps(s.lines).slice(0, 4), ["step sandbox", `lease ${LIMITS.sandbox.within}`, "step agent", `lease ${LIMITS.agent.within}`]);
+  assert.deepEqual(s.execs, []);
+});
+
+test("--events: a failed install is reported when it ends, and the agent still runs", async () => {
+  const s = setup({ "composer.json": composerJson });
+  s.deps.events = true;
+  s.box.exec = async () => 1;
+  await s.work();
+  assert.deepEqual(fromSteps(s.lines).slice(3, 6), [`lease ${LIMITS.install.within}`, "install false", "step agent"]);
+  assert.equal(s.runs.length, 1);
+});
+
+test("an install past its timeout is aborted, reported failed, and leaves the reason for the prompt", async () => {
+  const s = setup({ "composer.json": composerJson });
+  s.box.exec = (signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  const install = LIMITS.install;
+  LIMITS.install = { timeout: 0.05, within: 1 };
+  try {
+    const out = await logged(() => s.work());
+    assert.ok(out.log.includes("install failed, handed to the agent"), out.log.join("\n"));
+  } finally {
+    LIMITS.install = install;
+  }
+  assert.equal(readFileSync(join(s.root, ".overrides/acme__widget-api/.run/install-failed"), "utf8"), "install timed out after 0.05 s\n");
+  assert.equal(s.runs.length, 1);
+});
+
+test("a sandbox that fails to close only warns, and the run keeps its result", async () => {
+  const s = setup({ "composer.json": composerJson });
+  s.box.close = () => {
+    throw new Error("docker rm failed");
+  };
+  s.box.run = () => ({ commits: [], logFilePath: "/host/l.log", completionSignal: "<promise>COMPLETE</promise>" });
+  writeFileSync(join(s.fake, "issue"), JSON.stringify({ labels: [{ name: "ready-for-human" }] }));
+  let result;
+  const out = await logged(async () => (result = await s.work()));
+  assert.deepEqual(result, { type: "result", outcome: "blocked", branch: "agent/issue-7", commits: 0, log: "/host/l.log" });
+  assert.ok(out.error.includes("warning: can't close the sandbox: docker rm failed"), out.error.join("\n"));
 });

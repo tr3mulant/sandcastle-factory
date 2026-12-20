@@ -49,10 +49,7 @@ export type RunPlan = {
     /** Each failed dependency install's output, for the prompt. */
     installFailed: Shared;
 
-    /** Touched by the first sandbox hook: missing after a failed run means the sandbox never started. */
-    started: Shared;
-
-    /** One dependency install per detected Stack, run when the sandbox starts. */
+    /** One dependency install per detected Stack, run once the sandbox is up. */
     installCommands: string[];
 
     /** jq program for the Claim Gate: passes only if the issue is ready-for-agent and unassigned. */
@@ -65,14 +62,14 @@ const RUN_RECORD = "packages-added";
 const INSTALL_FAILED = "install-failed";
 
 /**
- * The sandbox hook for the dependency installs. Runs every one and always exits 0, so a failed
- * install never stops the run: each failure's output lands in <dir>/INSTALL_FAILED, which the
- * prompt shows the agent. The timeout stays under the hook's 600 s, so a hung install fails too.
+ * The shell command for the dependency installs. Runs every one, so one failure never skips the
+ * rest: each failure's output lands in <dir>/INSTALL_FAILED, which the prompt shows the agent.
+ * Exits non-zero exactly when that file exists.
  */
-export function installHook(commands: string[], dir: string): string {
+export function installScript(commands: string[], dir: string): string {
   const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
   const each = `d=$1; shift; for c; do sh -c "$c" > "$d/install.log" 2>&1 || { s=$?; cat "$d/install.log"; printf '%s exited with status %s\\n' "$c" "$s"; } >> "$d/${INSTALL_FAILED}"; done`;
-  return `timeout 570 sh -c ${quote(each)} sh ${dir} ${commands.map(quote).join(" ")} || echo "install exited with status $?" >> ${dir}/${INSTALL_FAILED}; rm -f ${dir}/install.log; true`;
+  return `sh -c ${quote(each)} sh ${dir} ${commands.map(quote).join(" ")}; rm -f ${dir}/install.log; test ! -e ${dir}/${INSTALL_FAILED}`;
 }
 
 /** devcontainer.json is JSONC: drop comments, then trailing commas, leaving strings alone. */
@@ -126,7 +123,6 @@ export function planRun(
       dir,
       record: shared(RUN_RECORD),
       installFailed: shared(INSTALL_FAILED),
-      started: shared("sandbox-started"),
       installCommands: detected.flatMap((d) => d.install ?? []),
       claimGate: `if ([.labels[].name] | index("ready-for-agent")) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ready-for-agent, or is already assigned") end`,
     },

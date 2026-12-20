@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { installHook, mergePackageList, planRun, type RunPlan } from "../src/run-plan.ts";
+import { installScript, mergePackageList, planRun, type RunPlan } from "../src/run-plan.ts";
 
 const env = { CLAUDE_CODE_OAUTH_TOKEN: "claude", GH_TOKEN_ACME__WIDGET_API: "gh" };
 const overrideBase = "FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y php-cli\n";
@@ -518,13 +518,13 @@ test("multi-stack priority is PHP > Python > Go > Node, each later Stack copied 
   assert.deepEqual(p.run.installCommands, ["composer install --no-interaction", "pip install -r requirements.txt", "go mod download", "npm ci"]);
 });
 
-test("the install hook never fails, runs every install, and leaves each failure's output for the prompt", () => {
+test("the install script runs every install, leaves each failure's output for the prompt, and exits non-zero only then", () => {
   const INSTALL_FAILED = basename(plan(["acme/widget-api", "1"]).run.installFailed.sandbox);
-  const dir = mkdtempSync(join(tmpdir(), "install-hook-"));
-  execFileSync("sh", ["-c", installHook(["echo 'fine'", "true"], dir)]);
+  const dir = mkdtempSync(join(tmpdir(), "install-script-"));
+  assert.equal(spawnSync("sh", ["-c", installScript(["echo 'fine'", "true"], dir)]).status, 0);
   assert.deepEqual(readdirSync(dir), []);
   const failing = "echo 'resolving deps'; echo no such package >&2; exit 3";
-  execFileSync("sh", ["-c", installHook(["echo fine", failing, "touch ran-anyway", "exit 4"], dir)], { cwd: dir });
+  assert.notEqual(spawnSync("sh", ["-c", installScript(["echo fine", failing, "touch ran-anyway", "exit 4"], dir)], { cwd: dir }).status, 0);
   assert.equal(readFileSync(join(dir, INSTALL_FAILED), "utf8"), `resolving deps\nno such package\n${failing} exited with status 3\nexit 4 exited with status 4\n`);
   assert.deepEqual(readdirSync(dir).sort(), [INSTALL_FAILED, "ran-anyway"]);
 });
