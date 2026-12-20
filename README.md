@@ -2,6 +2,8 @@
 
 Runs Claude Code agents on GitHub issues, one sandboxed Docker container per task, using [Sandcastle](https://github.com/mattpocock/sandcastle). It runs on an isolated homelab VM. No orchestration files go into Target Repos, and no Target Repos are listed in this one.
 
+It's the engine for a Frontend such as [tidepool](https://github.com/tr3mulant/tidepool), which runs many agents at once across a dev's projects and their issues. So every run must be safe next to any other, including on the same Target Repo or the same issue. The factory, not the Frontend, is what stops two runs from claiming one issue or touching each other's state. That isn't true yet: runs on one Target Repo share state (#73), and two runs can both claim one issue (#83).
+
 ## First run
 
 ```
