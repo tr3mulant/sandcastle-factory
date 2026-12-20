@@ -19,7 +19,7 @@ export type Target = {
 
 ## Shell scripts and Dockerfiles
 
-Shell scripts and Dockerfiles live in their own files (`src/add-package.sh`, `src/factory-layer.Dockerfile`). They are inline strings only when built from runtime inputs, as `installHook` and the Claim Gate jq are.
+Shell scripts and Dockerfiles live in their own files (`src/add-package.sh`, `src/factory-layer.Dockerfile`). They are inline strings only when built from runtime inputs, as `installScript` and the Claim Gate jq are.
 
 ## Types
 

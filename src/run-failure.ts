@@ -1,6 +1,6 @@
 /**
  * Why a claimed run failed, trimmed for a public issue comment. `agent`: the agent itself failed, not
- * a hook, sync or teardown. `dirty`: Sandcastle kept its worktree for uncommitted changes.
+ * the sandbox's start, sync or teardown. `dirty`: Sandcastle kept its worktree for uncommitted changes.
  */
 export type RunFailure = ({ kind: "usage-limit"; resets: string; agent: true } | { kind: "other"; agent: boolean }) & { reason: string; dirty: boolean };
 
@@ -25,13 +25,12 @@ function isJson(line: string) {
  * a usage limit: Sandcastle gives it no code or reset field, only Claude's stderr in the message:
  * "You've hit your 5-hour limit · resets 7am (UTC)".
  */
-export function runFailure(thrown: unknown): RunFailure {
-  // run() rejects with Sandcastle's own tagged error.
+export function runFailure(thrown: unknown, dirty = false): RunFailure {
+  // Sandcastle rejects with its own tagged error.
   const agent = thrown instanceof Error && "_tag" in thrown && AGENT_TAGS.includes(String(thrown._tag));
   const message = thrown instanceof Error ? thrown.message : String(thrown);
   // With no stderr, Sandcastle appends the agent's stdout events: JSON lines stay private.
   const reason = message.split("\n").filter((l) => l.trim() && !isJson(l)).slice(0, MAX_LINES).map((l) => l.slice(0, MAX_LINE)).join("\n");
-  const dirty = Boolean((thrown as { preservedWorktreePath?: unknown } | null)?.preservedWorktreePath);
   const resets = agent ? message.match(/You[’']ve hit your (?:[^\n]* )?limit · resets ([^\n]+)/)?.[1]?.trim() : undefined;
   return resets ? { kind: "usage-limit", resets, reason, dirty, agent: true } : { kind: "other", reason, dirty, agent };
 }
