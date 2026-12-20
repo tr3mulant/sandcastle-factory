@@ -14,6 +14,9 @@ Create `.env` (gitignored) with:
 CLAUDE_CODE_OAUTH_TOKEN=...          # from `claude setup-token`
 GH_TOKEN=...                         # one token for every Target Repo, or:
 GH_TOKEN_<OWNER>__<REPO>=...         # a fine-grained token for one repo, e.g. GH_TOKEN_ACME__WIDGET_API for acme/widget-api
+FACTORY_CLONE_TIMEOUT=300            # optional: seconds the clone, fetch or devcontainer checkout of a Target Repo may run (default 300)
+FACTORY_BUILD_TIMEOUT=1800           # optional: seconds one image build or pull attempt may run (default 1800)
+# Each declares a lease 60 s longer; a Frontend's maximum lease must be at least that. See docs/frontend-protocol.md.
 ```
 
 `CLAUDE_CODE_OAUTH_TOKEN` starts with `sk-ant-oat01-` and uses your Claude subscription. Use the token `claude setup-token` prints at the end, not the browser login code it asks for along the way. An API key (`sk-ant-api03-`) won't be picked up. Repo token permissions: Contents, Issues and Pull requests read/write. The per-repo name is owner and repo joined with `__`, uppercased, with any other character turned into `_`; it wins over `GH_TOKEN` when both are set.

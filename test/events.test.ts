@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { jsonLine, PROTOCOL, render, resultEvent, type RunEvent } from "../src/events.ts";
 import { assertProtocol, schema, validLine } from "./protocol.ts";
 
@@ -51,11 +52,11 @@ test("an event as a JSON line is its type, an ISO timestamp, then its payload", 
 const main = (...args: string[]) =>
   spawnSync(process.execPath, [new URL("../src/main.ts", import.meta.url).pathname, ...args], { encoding: "utf8", env: { PATH: process.env.PATH } });
 
-test("main with --events prints only JSON lines on stdout, version first and a failed result last, and exits non-zero", () => {
+test("main with --events prints only JSON lines on stdout, version and a lease first, a failed result last, and exits non-zero", () => {
   const run = main("not a repo", "--events");
   const events = assertProtocol(run.stdout.trimEnd().split("\n"));
-  assert.equal(events.length, 2, run.stdout);
-  const [version, result] = events;
+  assert.equal(events.length, 3, run.stdout);
+  const [version, , result] = events;
   assert.equal(version.protocol, 1);
   assert.equal(result.outcome, "failed");
   assert.match(result.reason, /^usage:/);
@@ -80,7 +81,36 @@ const script = (code: string) =>
 test("in --events mode anything else written to stdout goes to stderr", () => {
   const run = script(`jsonEvents(); console.log("Started"); emit({ type: "text", text: "hi" });`);
   assert.equal(run.stderr, "Started\n");
-  assert.match(run.stdout, /^\{"type":"version","ts":"[^"]+","protocol":1\}\n\{"type":"text","ts":"[^"]+","text":"hi"\}\n$/);
+  assert.match(run.stdout, /^\{"type":"version","ts":"[^"]+","protocol":1\}\n\{"type":"lease","ts":"[^"]+","within":90\}\n\{"type":"text","ts":"[^"]+","text":"hi"\}\n$/);
+});
+
+test("a lease prints nothing in console mode", () => {
+  const run = script(`emit({ type: "lease", within: 90 });`);
+  assert.equal(run.stdout + run.stderr, "");
+});
+
+test("--events lines reach a reader that lags until the pipe is full, whole, and each is out before the factory blocks", async () => {
+  const messages = 2000;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    const { emit, jsonEvents } = await import(${JSON.stringify(new URL("../src/events.ts", import.meta.url).pathname)});
+    jsonEvents();
+    for (let i = 0; i < ${messages}; i++) emit({ type: "message", level: "info", text: String(i).padEnd(500, "x") });
+    emit({ type: "lease", within: 1 });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+  `]);
+  await new Promise((r) => setTimeout(r, 500));
+  let out = "";
+  let leaseAt = 0;
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    out += chunk;
+    if (out.endsWith('"within":1}\n')) leaseAt = Date.now();
+  });
+  const [code] = await once(child, "close");
+  assert.equal(code, 0);
+  const events = out.trimEnd().split("\n").map((line) => JSON.parse(line));
+  for (const event of events) assert.ok(validLine(event), JSON.stringify(validLine.errors));
+  assert.equal(events.length, messages + 3);
+  assert.ok(leaseAt && Date.now() - leaseAt > 1000, "the last lease was still unwritten when the process blocked");
 });
 
 const usageLimit = `{ type: "result", outcome: "failed", reason: "limit", resets: "7am (UTC)", resetsAt: "2026-12-06T07:00:00Z" }`;
@@ -93,7 +123,7 @@ test("a usage-limit result prints resets-at= on stderr in console mode", () => {
 test("under --events a usage-limit result prints no resets-at= line: resetsAt is in the result", () => {
   const run = script(`jsonEvents(); emit(${usageLimit});`);
   assert.equal(run.stderr, "");
-  assert.match(run.stdout.trimEnd().split("\n")[1], /"resetsAt":"2026-12-06T07:00:00Z"/);
+  assert.match(run.stdout.trimEnd().split("\n")[2], /"resetsAt":"2026-12-06T07:00:00Z"/);
 });
 
 test("the schema's version is PROTOCOL", () => {
@@ -103,6 +133,7 @@ test("the schema's version is PROTOCOL", () => {
 
 const samples = [
   { type: "version", protocol: PROTOCOL },
+  { type: "lease", within: 90 },
   { type: "message", level: "warning", text: "w" },
   { type: "build", action: "pull", image: "i", phase: "retry" },
   { type: "build", action: "build", image: "i", phase: "failed", output: "o", log: "/l", hints: ["h"] },
@@ -130,6 +161,7 @@ test("an event missing a required field, with an unknown field, an unknown outco
   for (const bad of [
     { type: "toolCall", ts, name: "Bash" },
     { type: "version", protocol: 1 },
+    { type: "lease", ts, within: 0 },
     { type: "text", ts, text: "t", extra: 1 },
     { type: "result", ts, outcome: "canceled", reason: "r" },
     { type: "version", ts, protocol: 2 },

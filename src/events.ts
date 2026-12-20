@@ -1,4 +1,5 @@
 import type { RunResult } from "@ai-hero/sandcastle";
+import { writeSync } from "node:fs";
 
 /** The Frontend Protocol major the --events stream speaks: its first line, and the schema in docs/frontend-protocol.schema.json. */
 export const PROTOCOL = 1;
@@ -9,6 +10,9 @@ export const PROTOCOL = 1;
  */
 export type RunEvent =
   | { type: "version"; protocol: typeof PROTOCOL }
+
+  /** The longest silence on stdout, in seconds, until the next line. Never printed in console mode. */
+  | { type: "lease"; within: number }
   | { type: "message"; level: "info" | "warning" | "error"; text: string }
   | { type: "build"; action: "build" | "pull"; image: string; phase: "start" | "retry" | "done" }
   | {
@@ -48,6 +52,32 @@ export type RunEvent =
       /** --events only: the unpushed commits and uncommitted changes the run left, as one line. */
       kept?: string;
     };
+
+/** How long one kind of subprocess call may run (`timeout`), and the lease the factory declares before it (`within`), in seconds. timeout < within. */
+export type Limit = { timeout: number; within: number };
+
+/** How long Sandcastle may take to start a container (its CONTAINER_START_TIMEOUT_MS), in seconds. */
+const CONTAINER_START = 120;
+
+/** How long the install hook may run inside the sandbox, in seconds. */
+export const INSTALL_TIMEOUT = 600;
+
+/** The limit per kind of call: git over the network, an image build or pull, local git and `tail`, `gh`, and the agent's idle timeout. FACTORY_CLONE_TIMEOUT and FACTORY_BUILD_TIMEOUT override the first two. */
+export const LIMITS = {
+  network: { timeout: 300, within: 360 },
+  build: { timeout: 1800, within: 1860 },
+  local: { timeout: 60, within: 90 },
+  gh: { timeout: 60, within: 90 },
+  agent: { timeout: 600, within: 900 },
+  // The agent run's first lease. Sandcastle prints nothing and starts its idle timer only once the container is up and the install hook is done.
+  agentStart: { timeout: CONTAINER_START + INSTALL_TIMEOUT + 600, within: CONTAINER_START + INSTALL_TIMEOUT + 900 },
+} satisfies Record<string, Limit>;
+
+/** Declares the lease for one call with this limit, right before it starts. Returns the call's timeout in ms. */
+export function lease(limit: Limit): number {
+  emit({ type: "lease", within: limit.within });
+  return limit.timeout * 1000;
+}
 
 /** The last event of every run. */
 export type ResultEvent = Extract<RunEvent, { type: "result" }>;
@@ -95,6 +125,8 @@ export function render(event: RunEvent): string {
   switch (event.type) {
     case "version":
       return `Frontend Protocol v${event.protocol}`;
+    case "lease":
+      return "";
     case "message":
       return event.level === "warning" ? `warning: ${event.text}` : event.text;
     case "build":
@@ -132,10 +164,12 @@ let midLine = false;
 /** Where --events mode writes its JSON lines: the real stdout. Unset in console mode. */
 let jsonOut: ((line: string) => void) | undefined;
 
-/** Sends every event from here on to `write` as a JSON line, starting with the `version` line; no `write` is console mode. */
+/** Sends every event from here on to `write` as a JSON line, starting with the `version` line and a `lease`; no `write` is console mode. */
 export function eventsTo(write?: (line: string) => void) {
   jsonOut = write;
-  if (write) emit({ type: "version", protocol: PROTOCOL });
+  if (!write) return;
+  emit({ type: "version", protocol: PROTOCOL });
+  lease(LIMITS.local);
 }
 
 /**
@@ -143,14 +177,30 @@ export function eventsTo(write?: (line: string) => void) {
  * else this process writes to stdout goes to stderr, so stdout holds nothing but events.
  */
 export function jsonEvents() {
-  const stdout = process.stdout.write.bind(process.stdout);
-  eventsTo((line) => stdout(`${line}\n`));
+  eventsTo((line) => writeAll(`${line}\n`));
   process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+}
+
+/**
+ * Writes `text` to fd 1 before returning, so a line emitted right before a blocking call is out.
+ * Touching process.stdout makes a pipe non-blocking, so a full pipe throws EAGAIN: wait 10 ms and go on from where it stopped.
+ */
+function writeAll(text: string) {
+  const buffer = Buffer.from(text);
+  for (let written = 0; written < buffer.length; ) {
+    try {
+      written += writeSync(1, buffer, written);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EAGAIN") throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
 }
 
 /** The only way a run reports progress: prints the event, problems on stderr; or its JSON line. */
 export function emit(event: RunEvent) {
   if (jsonOut) return jsonOut(jsonLine(event));
+  if (event.type === "lease") return;
   const out = render(event);
   if (event.type === "text") {
     process.stdout.write(out);

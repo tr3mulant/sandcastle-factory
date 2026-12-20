@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
-import { emit, plural, resultEvent, type ResultEvent } from "./events.ts";
+import { emit, INSTALL_TIMEOUT, lease, LIMITS, type Limit, plural, resultEvent, type ResultEvent } from "./events.ts";
 import { resetsAt, runFailure, type RunFailure } from "./run-failure.ts";
 import { installHook, mergePackageList, planRun } from "./run-plan.ts";
 import { isStop, type Stop } from "./stop.ts";
@@ -50,16 +50,30 @@ const COMPLETION_SIGNAL = "<promise>COMPLETE</promise>";
  */
 function onPr(clone: string, branch: string, headRefOid: string): boolean {
   try {
-    execFileSync("git", ["-C", clone, "merge-base", "--is-ancestor", branch, headRefOid], { stdio: "pipe" });
+    execFileSync("git", ["-C", clone, "merge-base", "--is-ancestor", branch, headRefOid], { stdio: "pipe", timeout: lease(LIMITS.local) });
     return true;
   } catch {
     return false;
   }
 }
 
+/** The longest timeout an environment variable may set, in seconds: a day. */
+const MAX_LIMIT = 86_400;
+
+/**
+ * The limit `name` sets in whole seconds, keeping `fallback`'s slack for its lease. Unset or empty keeps `fallback`.
+ * Anything else, or more than a day, stops the run, so `30m` fails loudly instead of being misread.
+ */
+function envLimit(env: Record<string, string | undefined>, name: string, fallback: Limit): Limit {
+  const value = env[name];
+  if (!value) return fallback;
+  if (!/^\d+$/.test(value) || Number(value) === 0 || Number(value) > MAX_LIMIT) throw new StopError(`${name} must be a whole number of seconds from 1 to ${MAX_LIMIT}, got ${JSON.stringify(value)}`);
+  return { timeout: Number(value), within: Number(value) + fallback.within - fallback.timeout };
+}
+
 /** Runs gh and returns its stdout; throws with gh's stderr in the message. */
 function gh(env: Record<string, string | undefined>, args: string[], input?: string) {
-  return execFileSync("gh", args, { encoding: "utf8", stdio: "pipe", env, input });
+  return execFileSync("gh", args, { encoding: "utf8", stdio: "pipe", env, input, timeout: lease(LIMITS.gh) });
 }
 
 /** The newest PR from `branch` of the Target Repo itself; throws if gh fails. */
@@ -86,7 +100,7 @@ function pruneBranches(clone: string, repo: string, env: Record<string, string |
   const warn = (what: string, error: unknown) => emit({ type: "message", level: "warning", text: `${what}: ${(error as Error).message.trim()}` });
   let refs: string;
   try {
-    refs = execFileSync("git", ["-C", clone, "for-each-ref", "--format=%(refname:short) %(worktreepath)", "refs/heads/agent/"], { encoding: "utf8", stdio: "pipe" });
+    refs = execFileSync("git", ["-C", clone, "for-each-ref", "--format=%(refname:short) %(worktreepath)", "refs/heads/agent/"], { encoding: "utf8", stdio: "pipe", timeout: lease(LIMITS.local) });
   } catch (error) {
     return warn("can't list agent/* branches", error);
   }
@@ -96,7 +110,7 @@ function pruneBranches(clone: string, repo: string, env: Record<string, string |
     try {
       const pr = newestPr(repo, branch, env);
       if (!pr || pr.state === "OPEN" || !onPr(clone, branch, pr.headRefOid)) continue;
-      execFileSync("git", ["-C", clone, "branch", "-D", branch], { stdio: "pipe" });
+      execFileSync("git", ["-C", clone, "branch", "-D", branch], { stdio: "pipe", timeout: lease(LIMITS.local) });
       emit({ type: "message", level: "info", text: `pruned ${branch} (PR #${pr.number} ${pr.state.toLowerCase()})` });
     } catch (error) {
       warn(`can't look up the PR for ${branch} or delete it`, error);
@@ -109,7 +123,7 @@ function keptWork(clone: string, branch: string, dirty: boolean) {
   // The agent's commits no origin ref has: Sandcastle leaves them on the clone's branch. No branch counts 0.
   let count: number | undefined;
   try {
-    count = Number(execFileSync("git", ["-C", clone, "rev-list", "--count", "--ignore-missing", `refs/heads/${branch}`, "--not", "--remotes=origin"], { encoding: "utf8", stdio: "pipe" }));
+    count = Number(execFileSync("git", ["-C", clone, "rev-list", "--count", "--ignore-missing", `refs/heads/${branch}`, "--not", "--remotes=origin"], { encoding: "utf8", stdio: "pipe", timeout: lease(LIMITS.local) }));
   } catch {
     // Unknown, said so in the line; the caller's hand-back or result matters more.
   }
@@ -198,10 +212,20 @@ export async function work(args: readonly string[], env: Record<string, string |
   };
   const { repo, ghToken, clonePath } = stopOn(parseTarget(args, env));
   const clone = at(clonePath);
+  const cloneLimit = envLimit(env, "FACTORY_CLONE_TIMEOUT", LIMITS.network);
+  const buildLimit = envLimit(env, "FACTORY_BUILD_TIMEOUT", LIMITS.build);
 
-  const git = (...gitArgs: string[]) =>
-    // git's stdout to stderr: in --events mode stdout carries only events.
-    execFileSync("git", [...CREDENTIALS, ...gitArgs], { stdio: ["inherit", 2, 2], env: { ...env, FACTORY_GH_TOKEN: ghToken } });
+  // Clone, fetch and the devcontainer checkout move a whole tree, so they share the clone limit and its hint.
+  const cloneTimedOut = (error: unknown) =>
+    (error as NodeJS.ErrnoException).code === "ETIMEDOUT" ? new Error(`git timed out after ${cloneLimit.timeout} s: set FACTORY_CLONE_TIMEOUT (seconds) to give it longer`) : error;
+  const git = (...gitArgs: string[]) => {
+    try {
+      // git's stdout to stderr: in --events mode stdout carries only events. No prompt: a missing credential fails instead of waiting.
+      execFileSync("git", [...CREDENTIALS, ...gitArgs], { stdio: ["inherit", 2, 2], env: { ...env, FACTORY_GH_TOKEN: ghToken, GIT_TERMINAL_PROMPT: "0" }, timeout: lease(cloneLimit) });
+    } catch (error) {
+      throw cloneTimedOut(error);
+    }
+  };
   if (!existsSync(clone)) git("clone", `${gitBaseUrl}/${repo}.git`, clone);
   else git("-C", clone, "fetch", "origin");
   const exclude = `${clone}/.git/info/exclude`;
@@ -215,7 +239,7 @@ export async function work(args: readonly string[], env: Record<string, string |
   // Only a path that isn't in the tree is missing: any other failure stops the run.
   const gitRead = (file: string, gitArgs: string[]) => {
     try {
-      return execFileSync("git", ["-C", clone, ...gitArgs], { encoding: "utf8", stdio: "pipe", maxBuffer: MAX_FILE });
+      return execFileSync("git", ["-C", clone, ...gitArgs], { encoding: "utf8", stdio: "pipe", maxBuffer: MAX_FILE, timeout: lease(LIMITS.local) });
     } catch (error) {
       const reason = (error as NodeJS.ErrnoException).code === "ENOBUFS" ? "it's over 64 MiB" : (error as Error).message;
       throw new StopError(`can't read ${file} in ${repo}: ${reason}`);
@@ -239,15 +263,20 @@ export async function work(args: readonly string[], env: Record<string, string |
     emit({ type: "build", action, image, phase: "start" });
     for (let attempt = 1; ; attempt++) {
       const fd = openSync(log, "w");
-      const result = spawnSync(command, buildArgs, { input, stdio: ["pipe", fd, fd], env });
+      const result = spawnSync(command, buildArgs, { input, stdio: ["pipe", fd, fd], env, timeout: lease(buildLimit) });
       closeSync(fd);
       if (result.status === 0) return emit({ type: "build", action, image, phase: "done" });
       if (attempt === 2) {
-        const tail = execFileSync("tail", ["-n", "100", log], { encoding: "utf8" }).trimEnd();
+        const tail = execFileSync("tail", ["-n", "100", log], { encoding: "utf8", timeout: lease(LIMITS.local) }).trimEnd();
+        const timedOut = (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
         emit({
           type: "build", action, image, phase: "failed", log,
           output: [tail, ...(result.error ? [String(result.error)] : [])].filter(Boolean).join("\n"),
-          hints: [...(hint ? [hint] : []), ...(fresh ? [] : [`To rebuild from scratch:\n  ${freshCommand}`])],
+          hints: [
+            ...(timedOut ? [`The ${action} timed out after ${buildLimit.timeout} s: set FACTORY_BUILD_TIMEOUT (seconds) to give it longer.`] : []),
+            ...(hint ? [hint] : []),
+            ...(fresh ? [] : [`To rebuild from scratch:\n  ${freshCommand}`]),
+          ],
         });
         throw new Error(`image ${action} failed twice for ${image}`);
       }
@@ -316,11 +345,16 @@ export async function work(args: readonly string[], env: Record<string, string |
       const workspace = join(scratch, "workspace");
       try {
         mkdirSync(workspace);
-        execFileSync("git", ["-C", clone, `--work-tree=${workspace}`, "checkout", "origin/HEAD", "--", "."], {
-          stdio: "pipe",
-          // The smudge filter would fetch LFS content with the user's credentials, not the factory's.
-          env: { ...env, GIT_INDEX_FILE: join(scratch, "index"), GIT_LFS_SKIP_SMUDGE: "1" },
-        });
+        try {
+          execFileSync("git", ["-C", clone, `--work-tree=${workspace}`, "checkout", "origin/HEAD", "--", "."], {
+            stdio: "pipe",
+            timeout: lease(cloneLimit),
+            // The smudge filter would fetch LFS content with the user's credentials, not the factory's.
+            env: { ...env, GIT_INDEX_FILE: join(scratch, "index"), GIT_LFS_SKIP_SMUDGE: "1" },
+          });
+        } catch (error) {
+          throw cloneTimedOut(error);
+        }
         build(plan.base.devcontainer.image, devcontainer, [
           "build", "--workspace-folder", workspace, "--config", join(workspace, plan.base.devcontainer.config),
           "--image-name", plan.base.devcontainer.image, ...(fresh ? ["--no-cache"] : []),
@@ -350,8 +384,12 @@ export async function work(args: readonly string[], env: Record<string, string |
       if (plan.run.installCommands.length) emit({ type: "install", ok: !existsSync(at(plan.run.installFailed.host)) });
     };
 
+    // Sandcastle resets its idle timer on every line the agent prints, most of which aren't relayed: renew the lease at most once a minute.
+    lease(LIMITS.agentStart);
+    let renewed = Date.now();
     const result = await deps.run({
       name: `${repo}#${issue}`,
+      idleTimeoutSeconds: LIMITS.agent.timeout,
       cwd: clone,
       // Tokens are passed explicitly: Sandcastle only forwards variables named in the Target
       // Repo's .sandcastle/.env, and we keep that file out of Target Repos.
@@ -374,6 +412,10 @@ export async function work(args: readonly string[], env: Record<string, string |
             if (text.trim()) emit({ type: "text", text });
           }
           else if (event.type === "toolCall") emit({ type: "toolCall", name: event.name, args: event.formattedArgs });
+          if (Date.now() - renewed > 60_000) {
+            lease(LIMITS.agent);
+            renewed = Date.now();
+          }
         },
       },
       promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: plan.run.record.sandbox, INSTALL_FAILED: plan.run.installFailed.sandbox, SIGNATURE: plan.target.signature },
@@ -388,7 +430,7 @@ export async function work(args: readonly string[], env: Record<string, string |
           onSandboxReady: [
             // The marker first, so it's there however setup ends; setup-git lets git push over HTTPS with GH_TOKEN.
             { command: `touch ${plan.run.started.sandbox} && gh auth setup-git` },
-            ...(plan.run.installCommands.length ? [{ command: installHook(plan.run.installCommands, plan.run.dir.sandbox), timeoutMs: 600_000 }] : []),
+            ...(plan.run.installCommands.length ? [{ command: installHook(plan.run.installCommands, plan.run.dir.sandbox), timeoutMs: INSTALL_TIMEOUT * 1000 }] : []),
           ],
         },
       },
