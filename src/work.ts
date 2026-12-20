@@ -76,6 +76,12 @@ function gh(env: Record<string, string | undefined>, args: string[], input?: str
   return execFileSync("gh", args, { encoding: "utf8", stdio: "pipe", env, input, timeout: lease(LIMITS.gh) });
 }
 
+/** gh's error for a person: its stderr, else the error's message. */
+function ghReason(error: unknown) {
+  const { stderr, message } = error as { stderr?: string; message: string };
+  return (stderr || message).trim();
+}
+
 /** The newest PR from `branch` of the Target Repo itself; throws if gh fails. */
 function newestPr(repo: string, branch: string, env: Record<string, string | undefined>) {
   const owner = repo.split("/")[0]!.toLowerCase();
@@ -137,10 +143,11 @@ function keptWork(clone: string, branch: string, dirty: boolean) {
 /**
  * After the run failed or stopped unfinished past the claim: hands the issue back to the Claim
  * Gate and comments why on it. Leaves the issue alone if its PR is open or it lost agent:working
- * (the agent marked itself blocked, or a human took over). Returns one line for the dev; if a step
+ * (the agent marked itself blocked, or a human took over), unless `partialClaim`: a claim edit that
+ * failed partway may never have added agent:working, and no agent ran to remove it. Returns one line for the dev; if a step
  * fails, the line still names the failure and says what to finish by hand.
  */
-function handBack(failure: RunFailure, { clone, repo, issue, branch, signature, env }: { clone: string; repo: string; issue: string; branch: string; signature: string; env: Record<string, string | undefined> }) {
+function handBack(failure: RunFailure, { clone, repo, issue, branch, signature, env, partialClaim }: { clone: string; repo: string; issue: string; branch: string; signature: string; env: Record<string, string | undefined>; partialClaim: boolean }) {
   const resets = failure.kind === "usage-limit" ? failure.resets : undefined;
   const heading = failure.agent ? "Agent run failed" : "Run failed after claiming";
   const lead = resets ? `usage limit hit, resets ${resets}.` : `${heading.toLowerCase()}.`;
@@ -156,7 +163,7 @@ function handBack(failure: RunFailure, { clone, repo, issue, branch, signature, 
     if (pr?.state === "OPEN") {
       // A finished run keeps agent:working while its PR is open; a rerun would duplicate it.
       [status, next] = [`left claimed (PR #${pr.number} is open)`, `Review PR #${pr.number}.`];
-    } else if (labels.some((l) => l.name === "agent:working")) {
+    } else if (partialClaim || labels.some((l) => l.name === "agent:working")) {
       gh(env, ["issue", "edit", issue, "--repo", repo, "--remove-assignee", "@me", "--remove-label", "agent:working", "--add-label", "ready-for-agent"]);
       [status, next] = ["handed back", rerun];
     } else {
@@ -300,16 +307,24 @@ export async function work(args: readonly string[], env: Record<string, string |
   // The Claim Gate and the claim, on the host before anything slow, so the caller knows the claim
   // before an image build or install hook can fail. The gate refuses unless a human approved the
   // issue (ready-for-agent) and nobody has claimed it (no assignee); any gh failure refuses too.
-  // ponytail: a gh failure partway through the edit (unverified whether gh makes one API call or
-  // several) would leave a partial claim reported as refused; check the issue after a failed edit if it bites.
+  const refuse = (error: unknown): never => {
+    emit({ type: "claim", issue, claimed: false, reason: ghReason(error) });
+    throw new StopError("claim refused");
+  };
   try {
     gh(ghEnv, ["issue", "view", issue, "--repo", repo, "--json", "labels,assignees", "--jq", plan.run.claimGate]);
     gh(ghEnv, ["label", "create", "agent:working", "--repo", repo, "--color", "FBCA04", "--description", "An agent is working on this issue", "--force"]);
+  } catch (error) {
+    refuse(error);
+  }
+  try {
     gh(ghEnv, ["issue", "edit", issue, "--repo", repo, "--add-assignee", "@me", "--add-label", "agent:working", "--remove-label", "ready-for-agent"]);
   } catch (error) {
-    const { stderr, message } = error as { stderr?: string; message: string };
-    emit({ type: "claim", issue, claimed: false, reason: (stderr || message).trim() });
-    throw new StopError("claim refused");
+    // gh may have applied some or all of the edit before failing (a timeout, or one of its API calls).
+    // Refuse only if none of it landed; else it's a failure past the claim, and the Hand-back undoes it.
+    if (!claimLanded()) refuse(error);
+    emit({ type: "claim", issue, claimed: true });
+    return failedAfterClaim({ kind: "other", agent: false, reason: `claiming #${issue} failed partway: ${ghReason(error)}`, dirty: false }, {}, { partialClaim: true });
   }
   emit({ type: "claim", issue, claimed: true });
 
@@ -324,13 +339,32 @@ export async function work(args: readonly string[], env: Record<string, string |
    * The failed result of a run past the claim. With a usage limit it carries `resets`, and `resetsAt`
    * when that converts. In --events mode the Frontend hands the issue back, so the result keeps the plain
    * reason and adds the kept work; otherwise the factory hands it back and the reason is its line.
+   * `partialClaim`: the claim edit itself failed, so the Hand-back mustn't wait for agent:working.
    */
-  function failedAfterClaim(failure: RunFailure, log: { log?: string } = {}): ResultEvent {
+  function failedAfterClaim(failure: RunFailure, log: { log?: string } = {}, { partialClaim = false } = {}): ResultEvent {
     const at = failure.kind === "usage-limit" ? resetsAt(failure.resets, new Date()) : undefined;
     const usage = { ...(failure.kind === "usage-limit" ? { resets: failure.resets } : {}), ...(at ? { resetsAt: at } : {}) };
-    if (!deps.events) return { type: "result", outcome: "failed", reason: handBack(failure, { clone, repo, issue, branch, signature: plan.target.signature, env: ghEnv }), ...log, ...usage };
+    if (!deps.events) return { type: "result", outcome: "failed", reason: handBack(failure, { clone, repo, issue, branch, signature: plan.target.signature, env: ghEnv, partialClaim }), ...log, ...usage };
     const { kept, any } = keptWork(clone, branch, failure.dirty);
     return { type: "result", outcome: "failed", reason: failure.reason, ...log, ...usage, ...(any ? { kept } : {}) };
+  }
+
+  /**
+   * After a failed claim edit: whether any of it landed. gh makes each change its own API call, so any
+   * of them can. Assigned to us, or to nobody but labeled agent:working or no longer ready-for-agent
+   * (the Claim Gate just saw it), means it did; assigned only to someone else means another runner claimed it.
+   * Unknown if the read-back fails, so it counts as landed: a needless Hand-back beats a stuck claim.
+   */
+  function claimLanded() {
+    try {
+      const me = gh(ghEnv, ["api", "user", "--jq", ".login"]).trim();
+      const { labels, assignees } = JSON.parse(gh(ghEnv, ["issue", "view", issue, "--repo", repo, "--json", "labels,assignees"])) as { labels: { name: string }[]; assignees: { login: string }[] };
+      if (assignees.some((a) => a.login === me)) return true;
+      const has = (name: string) => labels.some((l) => l.name === name);
+      return assignees.length === 0 && (has("agent:working") || !has("ready-for-agent"));
+    } catch {
+      return true;
+    }
   }
 
   /** Builds the Sandbox Image, runs the agent and returns the run's result. */
