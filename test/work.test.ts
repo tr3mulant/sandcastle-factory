@@ -32,7 +32,7 @@ exit 0
 /**
  * Records each call in $FAKE_DIR/gh-calls. Prints the PRs in $FAKE_DIR/prs/<--head branch> (default none);
  * the issue as the Claim Gate sees it from $FAKE_DIR/gate (default ready-for-agent, unassigned), through its --jq;
- * the issue's labels from $FAKE_DIR/issue (default agent:working) otherwise. Saves a comment to $FAKE_DIR/comment.
+ * the issue's labels from $FAKE_DIR/issue (default agent:working) otherwise; the token's owner is "me". Saves a comment to $FAKE_DIR/comment.
  * FAKE_GH_FAIL=1 fails every call like no network; FAKE_GH_FAIL_CMD="issue edit" (or that in $FAKE_DIR/fail-cmd) fails just that one.
  */
 const FAKE_GH = `#!/bin/sh
@@ -45,6 +45,7 @@ case "$1 $2" in
     if [ -n "$jq" ]; then { cat "$FAKE_DIR/gate" 2>/dev/null || echo '{"labels":[{"name":"ready-for-agent"}],"assignees":[]}'; } | jq -r "$jq"; exit; fi
     cat "$FAKE_DIR/issue" 2>/dev/null || echo '{"labels":[{"name":"agent:working"}]}'; exit 0;;
   "issue comment") cat > "$FAKE_DIR/comment"; exit 0;;
+  "api user") echo me; exit 0;;
   "issue edit"|"label create") exit 0;;
 esac
 prev=; for a; do if [ "$prev" = --head ]; then head=$a; fi; prev=$a; done
@@ -562,8 +563,7 @@ test("a usage limit whose reset doesn't convert still exits 75, without a timest
 });
 
 /** A run the Claim Gate stops: its StopError message, console lines, gh calls and whether anything was built or run. */
-async function refused(gate: object | undefined, env: Record<string, string> = {}) {
-  const s = setup({ "composer.json": composerJson }, { env });
+async function refused(gate: object | undefined, s = setup({ "composer.json": composerJson })) {
   if (gate) writeFileSync(join(s.fake, "gate"), JSON.stringify(gate));
   let stop = "";
   const out = await logged(() => s.work().then(() => assert.fail("work() should stop"), (e: Error) => {
@@ -595,11 +595,57 @@ test("a gate refusal prints why, stops with claim refused, and builds nothing", 
 
 test("a gh failure in the gate or the claim is a refusal with gh's error", async () => {
   for (const cmd of ["issue view", "label create", "issue edit"]) {
-    const r = await refused(undefined, { FAKE_GH_FAIL_CMD: cmd });
+    const s = setup({ "composer.json": composerJson });
+    // As the gate saw it: a failed claim edit that changed nothing.
+    writeFileSync(join(s.fake, "issue"), JSON.stringify({ labels: [{ name: "ready-for-agent" }], assignees: [] }));
+    writeFileSync(join(s.fake, "fail-cmd"), cmd);
+    const r = await refused(undefined, s);
     assert.equal(r.stop, "claim refused", cmd);
     assert.ok(r.out.log.includes("#7 not claimed: fake gh failed"), `${cmd}: ${r.out.log.join("\n")}`);
     assert.equal(r.built, false, cmd);
   }
+});
+
+test("a claim edit that fails after any of it landed is a claim, then a failed result the Frontend hands back", async () => {
+  const issues = {
+    "assigned to us": { labels: [{ name: "ready-for-agent" }], assignees: [{ login: "me" }] },
+    "only labeled": { labels: [{ name: "agent:working" }], assignees: [] },
+    "read-back failed": undefined,
+  };
+  for (const [name, issue] of Object.entries(issues)) {
+    const s = setup({ "composer.json": composerJson });
+    s.deps.events = true;
+    writeFileSync(join(s.fake, "fail-cmd"), "issue edit");
+    if (issue) writeFileSync(join(s.fake, "issue"), JSON.stringify(issue));
+    else writeFileSync(join(s.fake, "issue"), "not json");
+    const result = await s.work();
+    const events = s.lines.map((l) => JSON.parse(l)).filter((e) => e.type === "claim" || e.type === "result").map(({ ts, ...e }) => e);
+    assert.deepEqual(events, [
+      { type: "claim", issue: "7", claimed: true },
+      { type: "result", outcome: "failed", reason: "claiming #7 failed partway: fake gh failed" },
+    ], name);
+    assert.deepEqual({ ...result, ts: undefined }, { ...events[1], ts: undefined }, name);
+    assert.equal(s.runs.length, 0, name);
+  }
+});
+
+test("without --events, a claim edit that landed and then failed is handed back", async () => {
+  const s = setup({ "composer.json": composerJson });
+  writeFileSync(join(s.fake, "fail-cmd"), "issue edit");
+  writeFileSync(join(s.fake, "issue"), JSON.stringify({ labels: [{ name: "agent:working" }], assignees: [{ login: "me" }] }));
+  let result: ResultEvent | undefined;
+  await logged(async () => (result = await s.work()));
+  assert.match(result?.outcome === "failed" ? result.reason : "", /^run failed after claiming\. Handing #7 back failed: .*fake gh failed/s);
+  assert.match(s.faked("gh-calls"), /^issue edit 7 .*--remove-assignee @me/m);
+});
+
+test("a claim edit that fails on an issue another runner claimed is a refusal", async () => {
+  const s = setup({ "composer.json": composerJson });
+  writeFileSync(join(s.fake, "issue"), JSON.stringify({ labels: [{ name: "agent:working" }], assignees: [{ login: "other" }] }));
+  writeFileSync(join(s.fake, "fail-cmd"), "issue edit");
+  const r = await refused(undefined, s);
+  assert.equal(r.stop, "claim refused");
+  assert.ok(!r.ghCalls.some((c) => c.includes("--remove-assignee")), r.ghCalls.join("\n"));
 });
 
 test("a sandbox that never starts after the claim hands the issue back", async () => {

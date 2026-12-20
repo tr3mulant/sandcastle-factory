@@ -76,6 +76,12 @@ function gh(env: Record<string, string | undefined>, args: string[], input?: str
   return execFileSync("gh", args, { encoding: "utf8", stdio: "pipe", env, input, timeout: lease(LIMITS.gh) });
 }
 
+/** gh's error for a person: its stderr, else the error's message. */
+function ghReason(error: unknown) {
+  const { stderr, message } = error as { stderr?: string; message: string };
+  return (stderr || message).trim();
+}
+
 /** The newest PR from `branch` of the Target Repo itself; throws if gh fails. */
 function newestPr(repo: string, branch: string, env: Record<string, string | undefined>) {
   const owner = repo.split("/")[0]!.toLowerCase();
@@ -300,16 +306,24 @@ export async function work(args: readonly string[], env: Record<string, string |
   // The Claim Gate and the claim, on the host before anything slow, so the caller knows the claim
   // before an image build or install hook can fail. The gate refuses unless a human approved the
   // issue (ready-for-agent) and nobody has claimed it (no assignee); any gh failure refuses too.
-  // ponytail: a gh failure partway through the edit (unverified whether gh makes one API call or
-  // several) would leave a partial claim reported as refused; check the issue after a failed edit if it bites.
+  const refuse = (error: unknown): never => {
+    emit({ type: "claim", issue, claimed: false, reason: ghReason(error) });
+    throw new StopError("claim refused");
+  };
   try {
     gh(ghEnv, ["issue", "view", issue, "--repo", repo, "--json", "labels,assignees", "--jq", plan.run.claimGate]);
     gh(ghEnv, ["label", "create", "agent:working", "--repo", repo, "--color", "FBCA04", "--description", "An agent is working on this issue", "--force"]);
+  } catch (error) {
+    refuse(error);
+  }
+  try {
     gh(ghEnv, ["issue", "edit", issue, "--repo", repo, "--add-assignee", "@me", "--add-label", "agent:working", "--remove-label", "ready-for-agent"]);
   } catch (error) {
-    const { stderr, message } = error as { stderr?: string; message: string };
-    emit({ type: "claim", issue, claimed: false, reason: (stderr || message).trim() });
-    throw new StopError("claim refused");
+    // gh may have applied some or all of the edit before failing (a timeout, or one of its API calls).
+    // Refuse only if none of it landed; else it's a failure past the claim, and the Hand-back undoes it.
+    if (!claimLanded()) refuse(error);
+    emit({ type: "claim", issue, claimed: true });
+    return failedAfterClaim({ kind: "other", agent: false, reason: `claiming #${issue} failed partway: ${ghReason(error)}`, dirty: false });
   }
   emit({ type: "claim", issue, claimed: true });
 
@@ -331,6 +345,22 @@ export async function work(args: readonly string[], env: Record<string, string |
     if (!deps.events) return { type: "result", outcome: "failed", reason: handBack(failure, { clone, repo, issue, branch, signature: plan.target.signature, env: ghEnv }), ...log, ...usage };
     const { kept, any } = keptWork(clone, branch, failure.dirty);
     return { type: "result", outcome: "failed", reason: failure.reason, ...log, ...usage, ...(any ? { kept } : {}) };
+  }
+
+  /**
+   * After a failed claim edit: whether any of it landed. Assigned to us, or to nobody but labeled
+   * agent:working, means it did; assigned only to someone else means another runner claimed it.
+   * Unknown if the read-back fails, so it counts as landed: a needless Hand-back beats a stuck claim.
+   */
+  function claimLanded() {
+    try {
+      const me = gh(ghEnv, ["api", "user", "--jq", ".login"]).trim();
+      const { labels, assignees } = JSON.parse(gh(ghEnv, ["issue", "view", issue, "--repo", repo, "--json", "labels,assignees"])) as { labels: { name: string }[]; assignees: { login: string }[] };
+      if (assignees.some((a) => a.login === me)) return true;
+      return assignees.length === 0 && labels.some((l) => l.name === "agent:working");
+    } catch {
+      return true;
+    }
   }
 
   /** Builds the Sandbox Image, runs the agent and returns the run's result. */
