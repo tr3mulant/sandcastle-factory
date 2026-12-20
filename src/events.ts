@@ -34,7 +34,7 @@ export type RunEvent =
   | { type: "claim"; issue: string; claimed: false; reason: string }
 
   /** The agent run moved to this Step. A Frontend shows a `name` it doesn't know as plain text. */
-  | { type: "step"; name: "sandbox" | "install" | "agent" | "close" }
+  | { type: "step"; name: Step }
   | { type: "install"; ok: boolean }
   | { type: "text"; text: string }
   | { type: "toolCall"; name: string; args: string }
@@ -72,8 +72,10 @@ export const LIMITS = {
   sandbox: { timeout: 240, within: 300 },
   install: { timeout: 600, within: 660 },
   agent: { timeout: 600, within: 900 },
-  // Sandcastle sets no timeout on close (stop the container, remove the worktree), so an expired lease here means it's stuck.
-  close: { timeout: 60, within: 120 },
+  // Sandcastle sets no timeout on close: docker stop (10 s, sleep ignores SIGTERM), then deleting the worktree with its
+  // installed dependencies. Measured on NVMe: 13 s with 300k files, 19 s with 1M files and 8 GB. The rest is headroom for a
+  // slower disk; a close past it is stuck.
+  close: { timeout: 300, within: 360 },
 } satisfies Record<string, Limit>;
 
 /** Declares the lease for one call with this limit, right before it starts. Returns the call's timeout in ms. */
@@ -85,8 +87,17 @@ export function lease(limit: Limit): number {
 /** The last event of every run. */
 export type ResultEvent = Extract<RunEvent, { type: "result" }>;
 
-/** The console line for each Step. */
+/** The console line for each Step. Every Step needs a limit of the same name in LIMITS. */
 const STEPS = { sandbox: "starting the sandbox", install: "installing dependencies", agent: "starting the agent", close: "closing the sandbox" } as const;
+
+/** One stage of the agent run. */
+export type Step = keyof typeof STEPS;
+
+/** Announces a Step and declares its lease, right before it starts. Returns the Step's timeout in ms. */
+export function step(name: Step): number {
+  emit({ type: "step", name });
+  return lease(LIMITS[name]);
+}
 
 /** The longest tool argument a console line shows. */
 const MAX_ARGS = 120;

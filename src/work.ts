@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
-import { emit, lease, LIMITS, type Limit, plural, resultEvent, type ResultEvent } from "./events.ts";
+import { emit, lease, LIMITS, type Limit, plural, resultEvent, type ResultEvent, step } from "./events.ts";
 import { resetsAt, runFailure, type RunFailure } from "./run-failure.ts";
 import { installScript, mergePackageList, planRun } from "./run-plan.ts";
 import { isStop, type Stop } from "./stop.ts";
@@ -420,8 +420,7 @@ export async function work(args: readonly string[], env: Record<string, string |
 
   /** The agent run, one Step at a time, each announced and leased: start the sandbox, install, run the agent, close the sandbox whatever happened. */
   async function runAgent(): Promise<SandboxRunResult> {
-    emit({ type: "step", name: "sandbox" });
-    lease(LIMITS.sandbox);
+    step("sandbox");
     let sandbox: Sandbox;
     try {
       sandbox = await deps.createSandbox({
@@ -431,10 +430,12 @@ export async function work(args: readonly string[], env: Record<string, string |
         baseBranch: "origin/HEAD",
         cwd: clone,
         // Tokens are passed explicitly: Sandcastle only forwards variables named in the Target
-        // Repo's .sandcastle/.env, and we keep that file out of Target Repos.
+        // Repo's .sandcastle/.env, and we keep that file out of Target Repos. Both go in the
+        // container's env, never the agent's: sandbox.run() writes an agent's env into the
+        // docker exec command line, which any user on the host can read.
         sandbox: docker({
           imageName: plan.image.name,
-          env: { GH_TOKEN: plan.target.ghToken },
+          env: { GH_TOKEN: plan.target.ghToken, CLAUDE_CODE_OAUTH_TOKEN: plan.target.claudeToken },
           mounts: [{ hostPath: runDir, sandboxPath: plan.run.dir.sandbox }],
         }),
         // Lets git push over HTTPS with GH_TOKEN.
@@ -447,8 +448,7 @@ export async function work(args: readonly string[], env: Record<string, string |
     }
     try {
       if (plan.run.installCommands.length) {
-        emit({ type: "step", name: "install" });
-        const signal = AbortSignal.timeout(lease(LIMITS.install));
+        const signal = AbortSignal.timeout(step("install"));
         // A failed install never stops the run: the prompt hands INSTALL_FAILED to the agent.
         const ok = await sandbox.exec(installScript(plan.run.installCommands, plan.run.dir.sandbox), { signal }).then(
           ({ exitCode }) => exitCode === 0,
@@ -461,14 +461,13 @@ export async function work(args: readonly string[], env: Record<string, string |
         emit({ type: "install", ok });
       }
 
-      emit({ type: "step", name: "agent" });
       // Sandcastle resets its idle timer on every line the agent prints, most of which aren't relayed: renew the lease at most once a minute.
-      lease(LIMITS.agent);
+      step("agent");
       let renewed = Date.now();
       return await sandbox.run({
         name: `${repo}#${issue}`,
         idleTimeoutSeconds: LIMITS.agent.timeout,
-        agent: claudeCode("claude-opus-5-5", { env: { CLAUDE_CODE_OAUTH_TOKEN: plan.target.claudeToken } }),
+        agent: claudeCode("claude-opus-5-5"),
         promptFile: PROMPT,
         // A file, so the run keeps a log; its agent events also reach the console as plain lines.
         logging: {
@@ -493,8 +492,7 @@ export async function work(args: readonly string[], env: Record<string, string |
       });
     } finally {
       // A failed close only warns: it mustn't hide the run's own result or error.
-      emit({ type: "step", name: "close" });
-      lease(LIMITS.close);
+      step("close");
       try {
         dirty = Boolean((await sandbox.close()).preservedWorktreePath);
       } catch (error) {

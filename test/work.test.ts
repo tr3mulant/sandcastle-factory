@@ -193,7 +193,10 @@ test("a run clones the Target Repo, builds its image and starts Sandcastle", asy
   assert.equal(created.branch, "agent/issue-7");
   assert.equal(created.baseBranch, "origin/HEAD");
   assert.equal(created.sandbox.name, "docker");
+  // In the container's env, not the agent's: Sandcastle writes an agent's env into the docker exec command line, which any host user can read.
+  assert.deepEqual(created.sandbox.env, { GH_TOKEN: "g", CLAUDE_CODE_OAUTH_TOKEN: "c" });
   const [options] = s.runs;
+  assert.deepEqual(options.agent.env, {});
   assert.deepEqual(options.promptArgs, {
     ISSUE_NUMBER: "7",
     PACKAGES_ADDED: "/home/agent/.factory-run/packages-added",
