@@ -350,8 +350,9 @@ export async function work(args: readonly string[], env: Record<string, string |
   }
 
   /**
-   * After a failed claim edit: whether any of it landed. Assigned to us, or to nobody but labeled
-   * agent:working, means it did; assigned only to someone else means another runner claimed it.
+   * After a failed claim edit: whether any of it landed. gh makes each change its own API call, so any
+   * of them can. Assigned to us, or to nobody but labeled agent:working or no longer ready-for-agent
+   * (the Claim Gate just saw it), means it did; assigned only to someone else means another runner claimed it.
    * Unknown if the read-back fails, so it counts as landed: a needless Hand-back beats a stuck claim.
    */
   function claimLanded() {
@@ -359,7 +360,8 @@ export async function work(args: readonly string[], env: Record<string, string |
       const me = gh(ghEnv, ["api", "user", "--jq", ".login"]).trim();
       const { labels, assignees } = JSON.parse(gh(ghEnv, ["issue", "view", issue, "--repo", repo, "--json", "labels,assignees"])) as { labels: { name: string }[]; assignees: { login: string }[] };
       if (assignees.some((a) => a.login === me)) return true;
-      return assignees.length === 0 && labels.some((l) => l.name === "agent:working");
+      const has = (name: string) => labels.some((l) => l.name === name);
+      return assignees.length === 0 && (has("agent:working") || !has("ready-for-agent"));
     } catch {
       return true;
     }
