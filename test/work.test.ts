@@ -33,11 +33,13 @@ exit 0
  * Records each call in $FAKE_DIR/gh-calls. Prints the PRs in $FAKE_DIR/prs/<--head branch> (default none);
  * the issue as the Claim Gate sees it from $FAKE_DIR/gate (default ready-for-agent, unassigned), through its --jq;
  * the issue's labels from $FAKE_DIR/issue (default agent:working) otherwise; the token's owner is "me". Saves a comment to $FAKE_DIR/comment.
- * FAKE_GH_FAIL=1 fails every call like no network; FAKE_GH_FAIL_CMD="issue edit" (or that in $FAKE_DIR/fail-cmd) fails just that one.
+ * FAKE_GH_FAIL=1 fails every call like no network; FAKE_GH_FAIL_CMD="issue edit" (or that in $FAKE_DIR/fail-cmd) fails just that one;
+ * that in $FAKE_DIR/fail-once fails it once.
  */
 const FAKE_GH = `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_DIR/gh-calls"
 printf 'call gh %s\\n' "$*" >> "$FAKE_DIR/trace"
+if [ "$1 $2" = "$(cat "$FAKE_DIR/fail-once" 2>/dev/null)" ]; then rm "$FAKE_DIR/fail-once"; echo "fake gh failed" >&2; exit 1; fi
 if [ -n "\${FAKE_GH_FAIL:-}" ] || [ "$1 $2" = "\${FAKE_GH_FAIL_CMD:-$(cat "$FAKE_DIR/fail-cmd" 2>/dev/null)}" ]; then echo "fake gh failed" >&2; exit 1; fi
 prev=; jq=; for a; do if [ "$prev" = --jq ]; then jq=$a; fi; prev=$a; done
 case "$1 $2" in
@@ -629,14 +631,21 @@ test("a claim edit that fails after any of it landed is a claim, then a failed r
   }
 });
 
-test("without --events, a claim edit that landed and then failed is handed back", async () => {
-  const s = setup({ "composer.json": composerJson });
-  writeFileSync(join(s.fake, "fail-cmd"), "issue edit");
-  writeFileSync(join(s.fake, "issue"), JSON.stringify({ labels: [{ name: "agent:working" }], assignees: [{ login: "me" }] }));
-  let result: ResultEvent | undefined;
-  await logged(async () => (result = await s.work()));
-  assert.match(result?.outcome === "failed" ? result.reason : "", /^run failed after claiming\. Handing #7 back failed: .*fake gh failed/s);
-  assert.match(s.faked("gh-calls"), /^issue edit 7 .*--remove-assignee @me/m);
+test("without --events, a claim edit that landed and then failed is handed back, even with only the assignee landed", async () => {
+  const issues = {
+    "all landed": { labels: [{ name: "agent:working" }], assignees: [{ login: "me" }] },
+    "only assigned": { labels: [{ name: "ready-for-agent" }], assignees: [{ login: "me" }] },
+  };
+  for (const [name, issue] of Object.entries(issues)) {
+    const s = setup({ "composer.json": composerJson });
+    writeFileSync(join(s.fake, "fail-once"), "issue edit");
+    writeFileSync(join(s.fake, "issue"), JSON.stringify(issue));
+    let result: ResultEvent | undefined;
+    await logged(async () => (result = await s.work()));
+    assert.match(result?.outcome === "failed" ? result.reason : "", /^run failed after claiming\. #7 handed back;/, name);
+    assert.match(s.faked("gh-calls"), /^issue edit 7 .*--remove-assignee @me/m, name);
+    assert.match(s.faked("comment"), /claiming #7 failed partway: fake gh failed/, name);
+  }
 });
 
 test("a claim edit that fails on an issue another runner claimed is a refusal", async () => {

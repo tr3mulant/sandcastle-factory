@@ -143,10 +143,11 @@ function keptWork(clone: string, branch: string, dirty: boolean) {
 /**
  * After the run failed or stopped unfinished past the claim: hands the issue back to the Claim
  * Gate and comments why on it. Leaves the issue alone if its PR is open or it lost agent:working
- * (the agent marked itself blocked, or a human took over). Returns one line for the dev; if a step
+ * (the agent marked itself blocked, or a human took over), unless `partialClaim`: a claim edit that
+ * failed partway may never have added agent:working, and no agent ran to remove it. Returns one line for the dev; if a step
  * fails, the line still names the failure and says what to finish by hand.
  */
-function handBack(failure: RunFailure, { clone, repo, issue, branch, signature, env }: { clone: string; repo: string; issue: string; branch: string; signature: string; env: Record<string, string | undefined> }) {
+function handBack(failure: RunFailure, { clone, repo, issue, branch, signature, env, partialClaim }: { clone: string; repo: string; issue: string; branch: string; signature: string; env: Record<string, string | undefined>; partialClaim: boolean }) {
   const resets = failure.kind === "usage-limit" ? failure.resets : undefined;
   const heading = failure.agent ? "Agent run failed" : "Run failed after claiming";
   const lead = resets ? `usage limit hit, resets ${resets}.` : `${heading.toLowerCase()}.`;
@@ -162,7 +163,7 @@ function handBack(failure: RunFailure, { clone, repo, issue, branch, signature, 
     if (pr?.state === "OPEN") {
       // A finished run keeps agent:working while its PR is open; a rerun would duplicate it.
       [status, next] = [`left claimed (PR #${pr.number} is open)`, `Review PR #${pr.number}.`];
-    } else if (labels.some((l) => l.name === "agent:working")) {
+    } else if (partialClaim || labels.some((l) => l.name === "agent:working")) {
       gh(env, ["issue", "edit", issue, "--repo", repo, "--remove-assignee", "@me", "--remove-label", "agent:working", "--add-label", "ready-for-agent"]);
       [status, next] = ["handed back", rerun];
     } else {
@@ -323,7 +324,7 @@ export async function work(args: readonly string[], env: Record<string, string |
     // Refuse only if none of it landed; else it's a failure past the claim, and the Hand-back undoes it.
     if (!claimLanded()) refuse(error);
     emit({ type: "claim", issue, claimed: true });
-    return failedAfterClaim({ kind: "other", agent: false, reason: `claiming #${issue} failed partway: ${ghReason(error)}`, dirty: false });
+    return failedAfterClaim({ kind: "other", agent: false, reason: `claiming #${issue} failed partway: ${ghReason(error)}`, dirty: false }, {}, { partialClaim: true });
   }
   emit({ type: "claim", issue, claimed: true });
 
@@ -338,11 +339,12 @@ export async function work(args: readonly string[], env: Record<string, string |
    * The failed result of a run past the claim. With a usage limit it carries `resets`, and `resetsAt`
    * when that converts. In --events mode the Frontend hands the issue back, so the result keeps the plain
    * reason and adds the kept work; otherwise the factory hands it back and the reason is its line.
+   * `partialClaim`: the claim edit itself failed, so the Hand-back mustn't wait for agent:working.
    */
-  function failedAfterClaim(failure: RunFailure, log: { log?: string } = {}): ResultEvent {
+  function failedAfterClaim(failure: RunFailure, log: { log?: string } = {}, { partialClaim = false } = {}): ResultEvent {
     const at = failure.kind === "usage-limit" ? resetsAt(failure.resets, new Date()) : undefined;
     const usage = { ...(failure.kind === "usage-limit" ? { resets: failure.resets } : {}), ...(at ? { resetsAt: at } : {}) };
-    if (!deps.events) return { type: "result", outcome: "failed", reason: handBack(failure, { clone, repo, issue, branch, signature: plan.target.signature, env: ghEnv }), ...log, ...usage };
+    if (!deps.events) return { type: "result", outcome: "failed", reason: handBack(failure, { clone, repo, issue, branch, signature: plan.target.signature, env: ghEnv, partialClaim }), ...log, ...usage };
     const { kept, any } = keptWork(clone, branch, failure.dirty);
     return { type: "result", outcome: "failed", reason: failure.reason, ...log, ...usage, ...(any ? { kept } : {}) };
   }
