@@ -140,6 +140,7 @@ const samples = [
   { type: "claim", issue: "7", claimed: true },
   { type: "claim", issue: "7", claimed: false, reason: "r" },
   { type: "step", name: "sandbox" },
+  { type: "step", name: "close" },
   { type: "install", ok: false },
   { type: "text", text: "t" },
   { type: "toolCall", name: "Bash", args: "ls" },

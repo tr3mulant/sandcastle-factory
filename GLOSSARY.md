@@ -61,7 +61,7 @@ The factory's promise to a Frontend that its next stdout line comes within `with
 _Avoid_: heartbeat, keepalive, ping (those are pulses on a timer, and the factory sends none)
 
 **Step**:
-One stage of the agent run, `sandbox`, `install` or `agent`, each announced to a Frontend with its own Lease. Not a build's `phase`.
+One stage of the agent run, `sandbox`, `install`, `agent` or `close`, each announced to a Frontend with its own Lease. Not a build's `phase`.
 _Avoid_: phase, stage
 
 **Signature**:

@@ -47,7 +47,7 @@ Stderr is a log for the dev: git, npm, Sandcastle and the factory's own lines, a
 
 ### Step
 
-The agent run goes through Steps, in order: `sandbox` (start the container), `install` (the Target Repo's install commands) and `agent`. Each starts with `{"type":"step","ts":…,"name":…}`, then a `lease` sized to that Step alone. With no install commands there is no `install` Step and no `install` event. Otherwise `install` `{ok}` comes when the install ends, before `step` `agent`.
+The agent run goes through Steps, in order: `sandbox` (start the container), `install` (the Target Repo's install commands), `agent` and `close` (stop the container and remove its worktree). Each starts with `{"type":"step","ts":…,"name":…}`, then a `lease` sized to that Step alone. With no install commands there is no `install` Step and no `install` event. Otherwise `install` `{ok}` comes when the install ends, before `step` `agent`. `close` comes whenever the sandbox started, on a failed run too; a failed `sandbox` Step has no `close`.
 
 A later release may add a Step. A Frontend shows a `name` it doesn't know as plain text.
 

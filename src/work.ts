@@ -418,7 +418,7 @@ export async function work(args: readonly string[], env: Record<string, string |
     return failedAfterClaim({ kind: "other", agent: true, reason: event.reason, dirty }, log);
   }
 
-  /** The agent run, one Step at a time, each announced and leased: start the sandbox, install, run the agent. Closes the sandbox whatever happens. */
+  /** The agent run, one Step at a time, each announced and leased: start the sandbox, install, run the agent, close the sandbox whatever happened. */
   async function runAgent(): Promise<SandboxRunResult> {
     emit({ type: "step", name: "sandbox" });
     lease(LIMITS.sandbox);
@@ -493,6 +493,8 @@ export async function work(args: readonly string[], env: Record<string, string |
       });
     } finally {
       // A failed close only warns: it mustn't hide the run's own result or error.
+      emit({ type: "step", name: "close" });
+      lease(LIMITS.close);
       try {
         dirty = Boolean((await sandbox.close()).preservedWorktreePath);
       } catch (error) {

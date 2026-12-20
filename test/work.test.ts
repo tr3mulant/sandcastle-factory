@@ -98,7 +98,7 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
     mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
     writeFileSync(join(root, "node_modules/.bin/devcontainer"), FAKE, { mode: 0o755 });
   }
-  // Each Sandbox call but close is recorded in the trace, where --events lines interleave with it.
+  // Each Sandbox call is recorded in the trace, where --events lines interleave with it.
   const trace = (call: string) => appendFileSync(join(fake, "trace"), `call ${call}\n`);
   const box: Box = {};
   const created: CreateSandboxOptions[] = [];
@@ -123,6 +123,7 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
           return box.run ? box.run(o) : RETURNED;
         },
         close: async () => {
+          trace("close");
           closes++;
           return box.close?.() ?? {};
         },
@@ -481,6 +482,9 @@ test("a finished agent/* branch with commits its PR never got is kept", async ()
   assert.deepEqual([...out.log, ...out.error].filter((l) => l.includes("agent/issue-1")), []);
 });
 
+/** The Step names in --events lines, in order. */
+const steps = (lines: string[]) => lines.map((l) => JSON.parse(l)).filter((e) => e.type === "step").map((e) => e.name);
+
 const LIMIT = "claude-code exited with code 1:\nYou've hit your 5-hour limit · resets 7am (UTC)";
 
 type Failed = { message?: string; tag?: string; at?: "create" | "run"; commits?: number; issue?: object; prs?: object[]; preserved?: boolean; breakClone?: boolean; ghFail?: string; events?: boolean; args?: string[] };
@@ -520,7 +524,7 @@ async function runFailed({ message = LIMIT, tag = "AgentError", at = "run", comm
   const failed = result as Extract<ResultEvent, { outcome: "failed" }>;
   const ghCalls = s.faked("gh-calls").trim().split("\n").slice(claimCalls);
   const comment = existsSync(join(s.fake, "comment")) ? s.faked("comment") : undefined;
-  return { stop: failed.reason, exitCode: exitCode(failed), resetsAt: failed.resetsAt, result, error: out.error.join("\n"), ghCalls, comment, closes: s.closes() };
+  return { stop: failed.reason, exitCode: exitCode(failed), resetsAt: failed.resetsAt, result, error: out.error.join("\n"), ghCalls, comment, closes: s.closes(), lines: [...s.lines] };
 }
 
 test("a usage limit hands the issue back, comments, and stops with a short message", async () => {
@@ -729,6 +733,7 @@ test("a run prints its build, claim, Steps and install, then relays the agent's 
     "install failed, handed to the agent",
     "starting the agent",
     "▸ Bash: npm test",
+    "closing the sandbox",
   ]);
   assert.equal(prose.join(""), "All done.\n\n");
 });
@@ -861,6 +866,8 @@ test("--events: a usage limit leaves the issue alone, exits 75, and the failed r
 
 test("--events: a failure with nothing kept and no usage limit has neither resets nor kept", async () => {
   const r = await runFailed({ tag: "HookTimeoutError", message: "Hook timed out after 600000ms", at: "create", events: true });
+  // The sandbox never started, so there's nothing to close.
+  assert.deepEqual(steps(r.lines), ["sandbox"]);
   assert.deepEqual(r.result, { type: "result", outcome: "failed", reason: "Hook timed out after 600000ms" });
   assert.equal(exitCode(r.result!), 1);
   assert.equal(r.comment, undefined);
@@ -868,6 +875,7 @@ test("--events: a failure with nothing kept and no usage limit has neither reset
 
 test("--events: uncommitted changes Sandcastle kept are the kept work", async () => {
   const r = await runFailed({ message: "boom", preserved: true, events: true });
+  assert.ok(steps(r.lines).includes("close"), r.lines.join("\n"));
   assert.equal(r.result?.outcome === "failed" && r.result.kept, "no unpushed commits on agent/issue-7, uncommitted changes kept in Sandcastle's worktree");
 });
 
@@ -938,6 +946,7 @@ function assertLeased(trace: string, buildTimeout = 1800) {
       : name === "createSandbox" ? LIMITS.sandbox.timeout
       : name === "exec" ? LIMITS.install.timeout
       : name === "run" ? LIMITS.agent.timeout
+      : name === "close" ? LIMITS.close.timeout
       : buildTimeout;
     const before = lines[i - 1] ?? "";
     assert.ok(!before.startsWith("call ") && JSON.parse(before).type === "lease" && JSON.parse(before).within > timeout, `${line}\nafter: ${before}`);
@@ -953,7 +962,7 @@ test("--events: every subprocess call and each Step of the agent run come right 
     await s.work();
   });
   const calls = assertLeased(s.faked("trace"));
-  for (const call of [/^call git .* clone /, /^call git .* fetch /, /^call git .* for-each-ref /, /^call git .* ls-tree /, /^call git .* checkout /, /^call gh issue edit /, /^call devcontainer build /, /^call docker build /, /^call createSandbox$/, /^call exec$/, /^call run$/, /^call gh pr list /]) {
+  for (const call of [/^call git .* clone /, /^call git .* fetch /, /^call git .* for-each-ref /, /^call git .* ls-tree /, /^call git .* checkout /, /^call gh issue edit /, /^call devcontainer build /, /^call docker build /, /^call createSandbox$/, /^call exec$/, /^call run$/, /^call close$/, /^call gh pr list /]) {
     assert.ok(calls.some((c) => call.test(c)), `${call} in\n${calls.join("\n")}`);
   }
 });
@@ -973,15 +982,15 @@ const fromSteps = (lines: string[]) => {
   return events.slice(events.indexOf("step sandbox"));
 };
 
-test("--events: the agent run is step sandbox, step install, install, step agent, each Step with its own lease", async () => {
+test("--events: the agent run is step sandbox, step install, install, step agent, step close, each Step with its own lease", async () => {
   const s = setup({ "composer.json": composerJson });
   s.deps.events = true;
   await s.work();
-  assert.deepEqual(fromSteps(s.lines).slice(0, 8), [
+  assert.deepEqual(fromSteps(s.lines).slice(0, 9), [
     "step sandbox", `lease ${LIMITS.sandbox.within}`,
     "step install", `lease ${LIMITS.install.within}`, "install true",
     "step agent", `lease ${LIMITS.agent.within}`,
-    "lease 90",
+    "step close", `lease ${LIMITS.close.within}`,
   ]);
   assert.equal(s.closes(), 1);
 });

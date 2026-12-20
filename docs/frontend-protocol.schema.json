@@ -117,14 +117,14 @@
       }
     },
     "step": {
-      "description": "The agent run moved to this Step, right before its `lease`: `sandbox` (start the sandbox), `install` (only when the Target Repo has install commands), then `agent`.",
+      "description": "The agent run moved to this Step, right before its `lease`: `sandbox` (start the sandbox), `install` (only when the Target Repo has install commands), then `agent`, then `close` once the sandbox started, whatever happened.",
       "type": "object",
       "required": ["type", "ts", "name"],
       "additionalProperties": false,
       "properties": {
         "type": { "const": "step" },
         "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
-        "name": { "description": "`sandbox`, `install` or `agent`. A later release may add a Step: a Frontend shows a name it doesn't know as plain text.", "type": "string", "examples": ["sandbox", "install", "agent"] }
+        "name": { "description": "`sandbox`, `install`, `agent` or `close`. A later release may add a Step: a Frontend shows a name it doesn't know as plain text.", "type": "string", "examples": ["sandbox", "install", "agent", "close"] }
       }
     },
     "install": {

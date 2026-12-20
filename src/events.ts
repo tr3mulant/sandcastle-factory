@@ -34,7 +34,7 @@ export type RunEvent =
   | { type: "claim"; issue: string; claimed: false; reason: string }
 
   /** The agent run moved to this Step. A Frontend shows a `name` it doesn't know as plain text. */
-  | { type: "step"; name: "sandbox" | "install" | "agent" }
+  | { type: "step"; name: "sandbox" | "install" | "agent" | "close" }
   | { type: "install"; ok: boolean }
   | { type: "text"; text: string }
   | { type: "toolCall"; name: string; args: string }
@@ -61,7 +61,7 @@ export type Limit = { timeout: number; within: number };
 
 /**
  * The limit per kind of call: git over the network, an image build or pull, local git and `tail`, `gh`, then the agent
- * run's Steps: the sandbox's start, the install and the agent's idle timeout. FACTORY_CLONE_TIMEOUT and FACTORY_BUILD_TIMEOUT override the first two.
+ * run's Steps: the sandbox's start, the install, the agent's idle timeout and the sandbox's close. FACTORY_CLONE_TIMEOUT and FACTORY_BUILD_TIMEOUT override the first two.
  */
 export const LIMITS = {
   network: { timeout: 300, within: 360 },
@@ -72,6 +72,8 @@ export const LIMITS = {
   sandbox: { timeout: 240, within: 300 },
   install: { timeout: 600, within: 660 },
   agent: { timeout: 600, within: 900 },
+  // Sandcastle sets no timeout on close (stop the container, remove the worktree), so an expired lease here means it's stuck.
+  close: { timeout: 60, within: 120 },
 } satisfies Record<string, Limit>;
 
 /** Declares the lease for one call with this limit, right before it starts. Returns the call's timeout in ms. */
@@ -84,7 +86,7 @@ export function lease(limit: Limit): number {
 export type ResultEvent = Extract<RunEvent, { type: "result" }>;
 
 /** The console line for each Step. */
-const STEPS = { sandbox: "starting the sandbox", install: "installing dependencies", agent: "starting the agent" } as const;
+const STEPS = { sandbox: "starting the sandbox", install: "installing dependencies", agent: "starting the agent", close: "closing the sandbox" } as const;
 
 /** The longest tool argument a console line shows. */
 const MAX_ARGS = 120;
