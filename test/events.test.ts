@@ -2,6 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { jsonLine, PROTOCOL, render, resultEvent, type RunEvent } from "../src/events.ts";
 import { assertProtocol, schema, validLine } from "./protocol.ts";
 
@@ -49,8 +52,9 @@ test("an event as a JSON line is its type, an ISO timestamp, then its payload", 
   );
 });
 
+// In a scratch folder: main writes its factory log under the folder it runs in.
 const main = (...args: string[]) =>
-  spawnSync(process.execPath, [new URL("../src/main.ts", import.meta.url).pathname, ...args], { encoding: "utf8", env: { PATH: process.env.PATH } });
+  spawnSync(process.execPath, [new URL("../src/main.ts", import.meta.url).pathname, ...args], { encoding: "utf8", env: { PATH: process.env.PATH }, cwd: mkdtempSync(join(tmpdir(), "main-")) });
 
 test("main with --events prints only JSON lines on stdout, version and a lease first, a failed result last, and exits non-zero", () => {
   const run = main("not a repo", "--events");
