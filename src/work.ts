@@ -514,9 +514,8 @@ export async function work(args: readonly string[], env: Record<string, string |
 
       // No session capture: the agent log has it all, and the factory never resumes a session.
       const agent = claudeCode(MODEL, { captureSessions: false });
-      const log = agentLog(logs, { repo, issue, agent: agent.name, model: MODEL }, new Date());
-      step("agent", { agent: agent.name, model: MODEL, log });
-      agentLogPath = log;
+      agentLogPath = agentLog(logs, { repo, issue, agent: agent.name, model: MODEL }, new Date());
+      step("agent", { agent: agent.name, model: MODEL, log: agentLogPath });
       // Sandcastle resets its idle timer on every line the agent prints, most of which aren't relayed: renew the lease at most once a minute.
       let renewed = Date.now();
       return await sandbox.run({
@@ -528,7 +527,7 @@ export async function work(args: readonly string[], env: Record<string, string |
         // The agent's text and tool calls also reach the console as plain lines.
         logging: {
           type: "file",
-          path: log,
+          path: agentLogPath,
           verbose: true,
           onAgentStreamEvent: (event) => {
             if (event.type === "text") {
