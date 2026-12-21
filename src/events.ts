@@ -189,8 +189,12 @@ let jsonOut: ((line: string) => void) | undefined;
 export function eventsTo(write?: (line: string) => void) {
   jsonOut = write;
   if (!write) return;
-  emit({ type: "version", protocol: PROTOCOL });
+  // Not emit(): if the factory log can't be written, logging `version` emits a warning, which must come after `version` and its lease.
+  const version: RunEvent = { type: "version", protocol: PROTOCOL };
+  const ts = new Date();
+  write(jsonLine(version, ts));
   lease(LIMITS.local);
+  log(version, ts);
 }
 
 /**
