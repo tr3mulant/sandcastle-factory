@@ -1,8 +1,6 @@
 # sandcastle-factory
 
-Runs Claude Code agents on GitHub issues, one sandboxed Docker container per task, using [Sandcastle](https://github.com/mattpocock/sandcastle). It runs on an isolated homelab VM. No orchestration files go into Target Repos, and no Target Repos are listed in this one.
-
-It's the engine for a Frontend such as [tidepool](https://github.com/tr3mulant/tidepool), which runs many agents at once across a dev's projects and their issues. So every run must be safe next to any other, including on the same Target Repo or the same issue. The factory, not the Frontend, is what stops two runs from claiming one issue or touching each other's state. That isn't true yet: runs on one Target Repo share state (#73), and two runs can both claim one issue (#83).
+Runs a coding agent on GitHub issues, one sandboxed Docker container per task, using [Sandcastle](https://github.com/mattpocock/sandcastle). It runs on an isolated homelab VM. No orchestration files go into Target Repos, and no Target Repos are listed in this one.
 
 ## First run
 
@@ -13,7 +11,7 @@ npm install
 Create `.env` (gitignored) with:
 
 ```
-CLAUDE_CODE_OAUTH_TOKEN=...          # from `claude setup-token`
+CLAUDE_CODE_OAUTH_TOKEN=...          # the agent's login, see The agent
 GH_TOKEN=...                         # one token for every Target Repo, or:
 GH_TOKEN_<OWNER>__<REPO>=...         # a fine-grained token for one repo, e.g. GH_TOKEN_ACME__WIDGET_API for acme/widget-api
 FACTORY_CLONE_TIMEOUT=300            # optional: seconds the clone, fetch or devcontainer checkout of a Target Repo may run (default 300)
@@ -21,7 +19,7 @@ FACTORY_BUILD_TIMEOUT=1800           # optional: seconds one image build or pull
 # Each declares a lease 60 s longer; a Frontend's maximum lease must be at least that. See docs/frontend-protocol.md.
 ```
 
-`CLAUDE_CODE_OAUTH_TOKEN` starts with `sk-ant-oat01-` and uses your Claude subscription. Use the token `claude setup-token` prints at the end, not the browser login code it asks for along the way. An API key (`sk-ant-api03-`) won't be picked up. Repo token permissions: Contents, Issues and Pull requests read/write. The per-repo name is owner and repo joined with `__`, uppercased, with any other character turned into `_`; it wins over `GH_TOKEN` when both are set.
+Repo token permissions: Contents, Issues and Pull requests read/write. The per-repo name is owner and repo joined with `__`, uppercased, with any other character turned into `_`; it wins over `GH_TOKEN` when both are set.
 
 The factory picks the Target Repo's Base Image (its toolchain), first match wins:
 
@@ -44,13 +42,25 @@ RUN apt-get update && apt-get install -y php-cli php-xml php-mbstring && rm -rf 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 ```
 
-Whichever base wins, the factory adds the Factory Layer on top: the `agent` user with your UID/GID, git, gh, jq, curl, unzip, Claude Code and the mattpocock-skills plugin. Only Debian/Ubuntu bases are supported: a base without `apt-get` fails the build with a message saying so.
+Whichever base wins, the factory adds the Factory Layer on top: the `agent` user with your UID/GID, git, gh, jq, curl, unzip, the [agent](#the-agent) and its skills. Only Debian/Ubuntu bases are supported: a base without `apt-get` fails the build with a message saying so.
 
 To add system packages without writing a Dockerfile, list them in `.overrides/<owner>__<repo>/packages` (gitignored), one apt package per line. Blank lines and `#` comments are ignored. They're installed in one layer on top of the Factory Layer, so editing the list rebuilds only that layer, and an unchanged list is cached. A line that isn't an apt package name (lowercase letters, digits, `+`, `-`, `.`) stops the run.
 
 The agent grows the list too: its only sudo command is `sudo add-package <pkg>...`, which installs packages and records them in `.overrides/<owner>__<repo>/.run/` (cleared each run). When the run ends, even if it failed, valid new names are appended after your lines and printed as `added to Package List: ...`.
 
 Protect the Target Repo's default branch so it only accepts PRs (admins included), and turn on its **"Automatically delete head branches"** setting, so merged `agent/*` branches don't pile up on GitHub.
+
+## The agent
+
+The factory runs Claude Code. Sandcastle also has providers for Codex, Copilot, Cursor, OpenCode, Pi and Vibe, but the factory has no setting to pick one yet. These files depend on Claude Code:
+
+- `src/work.ts`: the Sandcastle provider, the model and the token passed to the sandbox.
+- `src/target.ts`: the token a run requires.
+- `src/factory-layer.Dockerfile`: the install of the agent and its skills.
+- `prompts/work-issue.md`: the first line, a Claude Code plugin command.
+- `src/run-failure.ts`: the usage-limit message it recognizes.
+
+`CLAUDE_CODE_OAUTH_TOKEN` starts with `sk-ant-oat01-` and uses your Claude subscription. Run `claude setup-token` and use the token it prints at the end, not the browser login code it asks for along the way. An API key (`sk-ant-api03-`) won't be picked up.
 
 ## Run one issue
 
@@ -63,7 +73,7 @@ Each run first updates itself: `git pull --ff-only` (so `main` of this repo is w
 - clones the Target Repo into `.repos/<owner>/<repo>` on first use, or fetches `origin` on later runs. The token is passed to git through a one-shot credential helper, so it never lands in the clone's `.git/config` or remote URL. `.sandcastle/` (Sandcastle's scratch folder) is added to the clone's `.git/info/exclude`.
 - deletes the clone's local `agent/*` branches whose newest PR is merged or closed, printing `pruned agent/issue-<n> (PR #<m> merged)` for each. Branches with an open PR or no PR, branches with commits their PR never got, and branches checked out in a worktree, stay. A failed lookup only warns. This is why a re-run of an issue whose PR was closed starts fresh from `origin/HEAD`.
 - runs the Claim Gate and claims the issue, on the host before any build: it stops unless the issue has `ready-for-agent` and no assignee, then assigns the token's owner and swaps `ready-for-agent` → `agent:working`, printing `claimed #<n>`. A refusal, or any `gh` failure here, prints `#<n> not claimed: <why>` and stops the run with `claim refused`. From here on, any failure hands the issue back (under `--events`, the Frontend does).
-- builds `sandcastle:<owner>__<repo>` (lowercased) and prints which base it used, a `building image …` line before each build and `image ready: …` after it (`using override Dockerfile`, `using devcontainer <path>`, or e.g. `detected: php 8.4, ext intl gd, composer`). Docker's layer cache decides what rebuilds, so a run with nothing changed takes a second or so. Claude Code and the plugin rebuild once a day (a `CACHE_DATE` build arg set to today sits just above their install); the toolchain layers stay cached. Build output goes to `.repos/<owner>/<repo>/.sandcastle/logs/build-<image>.log`. A failed build is retried once; a second failure stops the run, shows the log's last 100 lines and its path, and prints the `--fresh` command to run (and, with a Package List, the list's path, since `--fresh` never touches it).
+- builds `sandcastle:<owner>__<repo>` (lowercased) and prints which base it used, a `building image …` line before each build and `image ready: …` after it (`using override Dockerfile`, `using devcontainer <path>`, or e.g. `detected: php 8.4, ext intl gd, composer`). Docker's layer cache decides what rebuilds, so a run with nothing changed takes a second or so. The agent and its skills rebuild once a day (a `CACHE_DATE` build arg set to today sits just above their install); the toolchain layers stay cached. Build output goes to `.repos/<owner>/<repo>/.sandcastle/logs/build-<image>.log`. A failed build is retried once; a second failure stops the run, shows the log's last 100 lines and its path, and prints the `--fresh` command to run (and, with a Package List, the list's path, since `--fresh` never touches it).
 - branches `agent/issue-<n>` from `origin/HEAD` in a Sandcastle worktree, so the clone's own working tree is never touched.
 - prints the run's progress as plain lines (safe under `nohup … > out.log`): the install outcome, the agent's prose and a `▸ <tool>: <argument>` line per tool call. Sandcastle's full log goes to `.repos/<owner>/<repo>/.sandcastle/logs/agent-issue-<n>.log`. The last line is always the result: `done: PR <url> (<k> commits on agent/issue-<n>)`, `done: no PR …` when the agent marked itself blocked, or `failed: <reason>` (including an agent that stopped without signaling it finished).
 
@@ -76,10 +86,10 @@ npm run work -- <owner>/<repo> <issue-number> --fresh
 What happens in the sandbox:
 
 1. **Setup** (fixed step, before the agent): `gh auth setup-git` so git can push with the token. Alongside it, each detected Stack installs its dependencies (as listed under Detection).
-2. **Implement:** the agent runs `/mattpocock-skills:implement #<n>` (tdd, tests, code-review skill, commit).
+2. **Implement:** the agent works the issue with the `implement` skill from mattpocock-skills (tdd, tests, code-review skill, commit).
 3. **Ship:** it reruns the repo's checks, pushes `agent/issue-<n>` and opens a PR (`Closes #<n>`) for a human to review and merge.
 4. **Blocked:** it comments on the issue and swaps `agent:working` → `ready-for-human` instead.
 
 ### Frontend protocol
 
-A Frontend (a program that drives the factory, such as [tidepool](https://github.com/tr3mulant/tidepool)) runs it with `--events` and reads a versioned JSON-line stream. Inputs, output, exit codes, who does the Hand-back and the compatibility rules: [docs/frontend-protocol.md](docs/frontend-protocol.md).
+A Frontend (a program that drives the factory) runs it with `--events` and reads a versioned JSON-line stream. Inputs, output, exit codes, who does the Hand-back and the compatibility rules: [docs/frontend-protocol.md](docs/frontend-protocol.md).
