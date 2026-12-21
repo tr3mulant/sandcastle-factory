@@ -28,6 +28,10 @@ Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `
 
 Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
 
+### Verifying the Claim Gate and Hand-back
+
+Run `.agents/skills/verifying-claim-gate/check.sh` after any change to the claim block, `claimLanded()` or `handBack()` in `src/work.ts`, `claimGate` in `src/run-plan.ts`, or the blocked-agent edit in `prompts/work-issue.md`. It model-checks every order of concurrent runs' `gh` calls. See `.agents/skills/verifying-claim-gate/SKILL.md`.
+
 ### Branching
 
 Branches are `feat/`, `fix/`, `docs/`, `research/` or `chore/`, with the issue number when there is one; worktrees live in `.agents/worktrees/`. See `docs/agents/branching.md`.

@@ -5,3 +5,7 @@ node_modules/
 /.*
 !/.gitignore
 !/.github/
+# .agents/ holds worktrees (scratch) and the project's skills (owned).
+!/.agents/
+/.agents/*
+!/.agents/skills/
