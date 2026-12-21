@@ -11,13 +11,14 @@ npm install
 Create `.env` (gitignored) with:
 
 ```
-CLAUDE_CODE_OAUTH_TOKEN=...          # the agent's login, see The agent
 GH_TOKEN=...                         # one token for every Target Repo, or:
 GH_TOKEN_<OWNER>__<REPO>=...         # a fine-grained token for one repo, e.g. GH_TOKEN_ACME__WIDGET_API for acme/widget-api
 FACTORY_CLONE_TIMEOUT=300            # optional: seconds the clone, fetch or devcontainer checkout of a Target Repo may run (default 300)
 FACTORY_BUILD_TIMEOUT=1800           # optional: seconds one image build or pull attempt may run (default 1800)
 # Each declares a lease 60 s longer; a Frontend's maximum lease must be at least that. See docs/frontend-protocol.md.
 ```
+
+Add your agent's credential to the same file, as described in [The agent](#the-agent).
 
 Repo token permissions: Contents, Issues and Pull requests read/write. The per-repo name is owner and repo joined with `__`, uppercased, with any other character turned into `_`; it wins over `GH_TOKEN` when both are set.
 
@@ -60,7 +61,13 @@ The factory runs Claude Code. Sandcastle also has providers for Codex, Copilot, 
 - `prompts/work-issue.md`: the first line, a Claude Code plugin command.
 - `src/run-failure.ts`: the usage-limit message it recognizes.
 
-`CLAUDE_CODE_OAUTH_TOKEN` starts with `sk-ant-oat01-` and uses your Claude subscription. Run `claude setup-token` and use the token it prints at the end, not the browser login code it asks for along the way. An API key (`sk-ant-api03-`) won't be picked up.
+Claude Code's credential is one line:
+
+```
+CLAUDE_CODE_OAUTH_TOKEN=...          # from `claude setup-token`
+```
+
+The token starts with `sk-ant-oat01-` and uses your Claude subscription. Use the one `claude setup-token` prints at the end, not the browser login code it asks for along the way. An API key (`sk-ant-api03-`) won't be picked up.
 
 ## Run one issue
 
