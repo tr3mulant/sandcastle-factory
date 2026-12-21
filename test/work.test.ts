@@ -910,6 +910,18 @@ test("a factory log that can't be written warns once and the run carries on", as
   assert.equal(s.runs.length, 1);
 });
 
+test("--events: a factory log that can't be written still opens the stream with version, and warns once", async () => {
+  const s = setup({ "composer.json": composerJson });
+  s.deps.events = true;
+  mkdirSync(join(s.root, ".logs"));
+  writeFileSync(join(s.root, ".logs/factory"), "not a folder");
+  await logged(() => s.work());
+  const stdout = s.lines.map((l) => JSON.parse(l));
+  assert.equal(stdout[0].type, "version", s.lines[0]);
+  assert.equal(stdout.filter((e) => e.type === "message" && e.text.includes("can't write the factory log")).length, 1);
+  assert.equal(s.runs.length, 1);
+});
+
 test("a returned run's result names its open PR", async () => {
   const s = setup({ "composer.json": composerJson });
   mkdirSync(join(s.fake, "prs/agent"), { recursive: true });
