@@ -53,7 +53,7 @@ Protect the Target Repo's default branch so it only accepts PRs (admins included
 
 ## The agent
 
-The factory runs Claude Code. Sandcastle also has providers for Codex, Copilot, Cursor, OpenCode, Pi and Vibe, but the factory has no setting to pick one yet. These files depend on Claude Code:
+The factory runs Claude Code. Sandcastle also has providers for Codex, Copilot, Cursor, OpenCode, Pi and Vibe, but the factory has no setting to pick one yet (#90). These files depend on Claude Code:
 
 - `src/work.ts`: the Sandcastle provider, the model and the token passed to the sandbox.
 - `src/target.ts`: the token a run requires.
