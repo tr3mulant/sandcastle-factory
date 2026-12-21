@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, unlinkSync } from "node:fs";
+import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 /** How long a log is kept after its last write. */
@@ -37,6 +37,6 @@ export function pruneLogs(logs: string, now: Date) {
   for (const entry of readdirSync(logs, { withFileTypes: true })) {
     const path = join(logs, entry.name);
     if (entry.isDirectory()) pruneLogs(path, now);
-    else if (entry.isFile() && entry.name.endsWith(".log") && now.getTime() - lstatSync(path).mtimeMs > KEEP_MS) unlinkSync(path);
+    else if (entry.isFile() && entry.name.endsWith(".log") && now.getTime() - (lstatSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > KEEP_MS) rmSync(path, { force: true });
   }
 }
