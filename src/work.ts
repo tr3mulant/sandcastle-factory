@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
-import { emit, lease, LIMITS, type Limit, plural, resultEvent, type ResultEvent, step } from "./events.ts";
+import { emit, lease, LIMITS, type Limit, logContext, plural, resultEvent, type ResultEvent, step } from "./events.ts";
+import { agentLog, buildLog, pruneLogs } from "./logs.ts";
 import { resetsAt, runFailure, type RunFailure } from "./run-failure.ts";
 import { installScript, mergePackageList, planRun } from "./run-plan.ts";
 import { isStop, type Stop } from "./stop.ts";
@@ -25,6 +26,9 @@ export type Deps = {
   /** The factory checkout, holding .repos/, .overrides/, src/ and node_modules/. */
   root?: string;
 
+  /** The folder of every log the run writes: .logs/ in the factory checkout. main points the factory log at it too. */
+  logs: string;
+
   /** --events mode: the Frontend is the only one that hands the issue back, so the factory never does. */
   events?: boolean;
 };
@@ -40,6 +44,9 @@ export const CREDENTIALS = [
 
 /** The most of one Target Repo file Detection reads. */
 const MAX_FILE = 64 * 1024 * 1024;
+
+/** The exact model ID the agent runs, as it goes to the provider and into the agent log's name. */
+const MODEL = "claude-opus-5-5";
 
 const PROMPT = fileURLToPath(new URL("../prompts/work-issue.md", import.meta.url));
 /** What the prompt tells the agent to print when it's done; it ends Sandcastle's loop. */
@@ -208,7 +215,7 @@ export function resultOf(run: Promise<ResultEvent>): Promise<ResultEvent> {
 
 /** Runs one issue and returns its `result` event, failed ones past the claim included; throws StopError when it stops before the claim. */
 export async function work(args: readonly string[], env: Record<string, string | undefined>, deps: Deps): Promise<ResultEvent> {
-  const { gitBaseUrl = "https://github.com", root = process.cwd() } = deps;
+  const { gitBaseUrl = "https://github.com", root = process.cwd(), logs } = deps;
   const at = (path: string) => resolve(root, path);
   const read = (path: string) => {
     try {
@@ -218,7 +225,14 @@ export async function work(args: readonly string[], env: Record<string, string |
       throw error;
     }
   };
+  // Logs older than 30 days go first.
+  try {
+    pruneLogs(logs, new Date());
+  } catch (error) {
+    emit({ type: "message", level: "warning", text: `can't delete old logs in ${logs}: ${(error as Error).message}` });
+  }
   const { repo, ghToken, clonePath } = stopOn(parseTarget(args, env));
+  logContext({ repo });
   const clone = at(clonePath);
   const cloneLimit = envLimit(env, "FACTORY_CLONE_TIMEOUT", LIMITS.network);
   const buildLimit = envLimit(env, "FACTORY_BUILD_TIMEOUT", LIMITS.build);
@@ -261,12 +275,13 @@ export async function work(args: readonly string[], env: Record<string, string |
     { read: (file) => (has(file) ? gitRead(file, ["show", `origin/HEAD:${file}`]) : undefined), exists: has },
   ));
   const { issue, fresh, freshCommand } = plan.target;
+  logContext({ issue });
   const branch = `agent/issue-${issue}`;
 
   // Docker's layer cache decides what rebuilds. One identical retry heals network glitches.
-  // Output goes to a log beside Sandcastle's, never into memory; a second failure shows its end.
+  // Output goes to a log of its own, never into memory, which the retry overwrites; a second failure shows its end.
   function build(image: string, command: string, buildArgs: string[], { input, hint, action = "build" }: { input?: string; hint?: string; action?: "build" | "pull" } = {}) {
-    const log = join(clone, ".sandcastle/logs", `${action}-${image.replace(/[:/]/g, "-")}.log`);
+    const log = buildLog(logs, { repo, issue, action, image }, new Date());
     mkdirSync(dirname(log), { recursive: true });
     emit({ type: "build", action, image, phase: "start" });
     for (let attempt = 1; ; attempt++) {
@@ -331,11 +346,13 @@ export async function work(args: readonly string[], env: Record<string, string |
 
   // Set once the sandbox is closed: Sandcastle kept its worktree for uncommitted changes.
   let dirty = false;
+  // Set once the agent starts: a run that throws from there on still names its agent log.
+  let agentLogPath: string | undefined;
   try {
     return await buildAndRun();
   } catch (error) {
     // Past the claim, any failure hands the issue back, so it's never left claimed by a dead run.
-    return failedAfterClaim(runFailure(error, dirty));
+    return failedAfterClaim(runFailure(error, dirty), agentLogPath && existsSync(agentLogPath) ? { log: agentLogPath } : {});
   }
 
   /**
@@ -495,18 +512,23 @@ export async function work(args: readonly string[], env: Record<string, string |
         emit({ type: "install", ok });
       }
 
+      // No session capture: the agent log has it all, and the factory never resumes a session.
+      const agent = claudeCode(MODEL, { captureSessions: false });
+      agentLogPath = agentLog(logs, { repo, issue, agent: agent.name, model: MODEL }, new Date());
+      step("agent", { agent: agent.name, model: MODEL, log: agentLogPath });
       // Sandcastle resets its idle timer on every line the agent prints, most of which aren't relayed: renew the lease at most once a minute.
-      step("agent");
       let renewed = Date.now();
       return await sandbox.run({
         name: `${repo}#${issue}`,
         idleTimeoutSeconds: LIMITS.agent.timeout,
-        agent: claudeCode("claude-opus-5-5"),
+        agent,
         promptFile: PROMPT,
-        // A file, so the run keeps a log; its agent events also reach the console as plain lines.
+        // The agent log, written as the agent works; verbose adds its raw output lines, so tool results are in it too.
+        // The agent's text and tool calls also reach the console as plain lines.
         logging: {
           type: "file",
-          path: join(clone, ".sandcastle/logs", `${branch.replace("/", "-")}.log`),
+          path: agentLogPath,
+          verbose: true,
           onAgentStreamEvent: (event) => {
             if (event.type === "text") {
               // The signal is for Sandcastle, not the dev.
