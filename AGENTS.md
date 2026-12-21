@@ -5,7 +5,10 @@
 - `/mattpocock-skills:implement` has `disable-model-invocation`, so a prompt starts it only as its first line (see `prompts/work-issue.md`).
 - Verify, push and PR live in the prompt, not in `src/work.ts`, though `work()` could run them between `sandbox.run()` and `sandbox.close()`: only the agent finds the repo's checks, fixes one that fails, and writes the PR. `work()` judges the outcome afterwards: a PR opened, or the issue labeled `ready-for-human`, else the run failed.
 - `.env` holds the tokens, and only the user edits it. Never read, print or edit it. `npm run work` loads it, so tokens never enter the chat. If a hook blocks a command that touches `.env`, it's doing its job, so don't try to get around it.
-- To see which skills a run actually called, read its session log on the host that ran it. Until #91 gives the logs a folder in the factory, they are where Claude Code keeps them: `~/.claude/projects/<clone>/`, where `<clone>` is the absolute path of `.repos/<owner>/<repo>` with every character that isn't a letter or digit turned into `-`.
+
+## Logs
+
+Every log the factory writes lives under `.logs/`, one folder per kind, with UTC times: `factory/<day>.log`, `agents/<owner>/<repo>/<stamp>-<issue>-<agent>-<model>.log`, `builds/<owner>/<repo>/<stamp>-<issue>-<action>-<image>.log`. A new log follows this layout, its path function beside the others in `src/logs.ts`, and ends in `.log` so the 30-day cleanup covers it. To see which skills a run called, read its agent log. The README's Logs section has the details.
 
 ## Writing prompts
 
