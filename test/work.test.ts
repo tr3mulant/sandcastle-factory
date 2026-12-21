@@ -6,7 +6,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readd
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CreateSandboxOptions, Sandbox, SandboxRunOptions } from "@ai-hero/sandcastle";
-import { emit, eventsTo, exitCode, LIMITS, type ResultEvent } from "../src/events.ts";
+import { emit, eventsTo, exitCode, logTo, LIMITS, type ResultEvent } from "../src/events.ts";
 import { CREDENTIALS, type Deps, resultOf, StopError, work } from "../src/work.ts";
 import { DEFAULT_SIGNATURE } from "../src/target.ts";
 import { sandcastleError } from "./sandcastle-error.ts";
@@ -134,10 +134,13 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
     },
     gitBaseUrl: `file://${dir}/remotes`,
     root,
+    logs: join(root, ".logs"),
   };
   const fullEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_DIR: fake, CLAUDE_CODE_OAUTH_TOKEN: "c", GH_TOKEN: "g", ...env };
   const clone = join(root, ".repos/acme/widget-api");
   const lines: string[] = [];
+  // As main does before a run's first event.
+  logTo(deps.logs);
   return {
     root,
     bin,
@@ -813,6 +816,21 @@ test("the agent logs everything, raw lines included, to an agent log in .logs/, 
   assert.equal(agent.captureSessions, false);
 });
 
+test("a run whose agent throws names the agent log it left in its result", async () => {
+  const s = setup({ "composer.json": composerJson });
+  let path = "";
+  s.box.run = (options) => {
+    if (options.logging?.type === "file") path = options.logging.path;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "raw line\n");
+    throw sandcastleError("AgentError", "the agent crashed");
+  };
+  let result: ResultEvent | undefined;
+  await logged(async () => { result = await s.work(); });
+  assert.match(path, logPath(s.root, "agents", "7-claude-code-claude-opus-5-5"));
+  assert.equal(result?.outcome === "failed" && result.log, path);
+});
+
 /** The factory log's lines under `root`, every day's file. */
 const factoryLog = (root: string) => {
   const dir = join(root, ".logs/factory");
@@ -862,8 +880,7 @@ test("--events: stdout has none of the factory log's extra fields, and the facto
   const stdout = s.lines.map((l) => JSON.parse(l));
   for (const event of stdout) for (const key of ["repo", "agent", "model"]) assert.ok(!(key in event), JSON.stringify(event));
   assert.deepEqual(Object.keys(stdout.find((e) => e.type === "step" && e.name === "agent")), ["type", "ts", "name"]);
-  // The version line goes out before the run starts its factory log.
-  const logged = stdout.filter((e) => !["version", "lease", "text", "toolCall"].includes(e.type));
+  const logged = stdout.filter((e) => !["lease", "text", "toolCall"].includes(e.type));
   const lines = factoryLog(s.root);
   assert.equal(lines.length, logged.length);
   for (const [i, event] of logged.entries()) assert.deepEqual(Object.fromEntries(Object.keys(event).map((k) => [k, lines[i][k]])), event);

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
-import { emit, lease, LIMITS, type Limit, logContext, logTo, plural, resultEvent, type ResultEvent, step } from "./events.ts";
+import { emit, lease, LIMITS, type Limit, logContext, plural, resultEvent, type ResultEvent, step } from "./events.ts";
 import { agentLog, buildLog, pruneLogs } from "./logs.ts";
 import { resetsAt, runFailure, type RunFailure } from "./run-failure.ts";
 import { installScript, mergePackageList, planRun } from "./run-plan.ts";
@@ -25,6 +25,9 @@ export type Deps = {
 
   /** The factory checkout, holding .repos/, .overrides/, src/ and node_modules/. */
   root?: string;
+
+  /** The folder of every log the run writes: .logs/ in the factory checkout. main points the factory log at it too. */
+  logs: string;
 
   /** --events mode: the Frontend is the only one that hands the issue back, so the factory never does. */
   events?: boolean;
@@ -212,7 +215,7 @@ export function resultOf(run: Promise<ResultEvent>): Promise<ResultEvent> {
 
 /** Runs one issue and returns its `result` event, failed ones past the claim included; throws StopError when it stops before the claim. */
 export async function work(args: readonly string[], env: Record<string, string | undefined>, deps: Deps): Promise<ResultEvent> {
-  const { gitBaseUrl = "https://github.com", root = process.cwd() } = deps;
+  const { gitBaseUrl = "https://github.com", root = process.cwd(), logs } = deps;
   const at = (path: string) => resolve(root, path);
   const read = (path: string) => {
     try {
@@ -222,9 +225,7 @@ export async function work(args: readonly string[], env: Record<string, string |
       throw error;
     }
   };
-  // Every log the run writes goes under .logs/, the factory log from the first event; logs older than 30 days go first.
-  const logs = at(".logs");
-  logTo(logs);
+  // Logs older than 30 days go first.
   try {
     pruneLogs(logs, new Date());
   } catch (error) {
@@ -345,11 +346,13 @@ export async function work(args: readonly string[], env: Record<string, string |
 
   // Set once the sandbox is closed: Sandcastle kept its worktree for uncommitted changes.
   let dirty = false;
+  // Set once the agent starts: a run that throws from there on still names its agent log.
+  let agentLogPath: string | undefined;
   try {
     return await buildAndRun();
   } catch (error) {
     // Past the claim, any failure hands the issue back, so it's never left claimed by a dead run.
-    return failedAfterClaim(runFailure(error, dirty));
+    return failedAfterClaim(runFailure(error, dirty), agentLogPath && existsSync(agentLogPath) ? { log: agentLogPath } : {});
   }
 
   /**
@@ -513,6 +516,7 @@ export async function work(args: readonly string[], env: Record<string, string |
       const agent = claudeCode(MODEL, { captureSessions: false });
       const log = agentLog(logs, { repo, issue, agent: agent.name, model: MODEL }, new Date());
       step("agent", { agent: agent.name, model: MODEL, log });
+      agentLogPath = log;
       // Sandcastle resets its idle timer on every line the agent prints, most of which aren't relayed: renew the lease at most once a minute.
       let renewed = Date.now();
       return await sandbox.run({

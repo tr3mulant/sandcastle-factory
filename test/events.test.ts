@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { jsonLine, PROTOCOL, render, resultEvent, type RunEvent } from "../src/events.ts";
@@ -65,6 +65,14 @@ test("main with --events prints only JSON lines on stdout, version and a lease f
   assert.equal(result.outcome, "failed");
   assert.match(result.reason, /^usage:/);
   assert.equal(run.status, 1);
+});
+
+test("main with --events starts its factory log with the version line and ends it with the result", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "main-"));
+  spawnSync(process.execPath, [new URL("../src/main.ts", import.meta.url).pathname, "not a repo", "--events"], { encoding: "utf8", env: { PATH: process.env.PATH }, cwd });
+  const dir = join(cwd, ".logs/factory");
+  const types = readdirSync(dir).sort().flatMap((day) => readFileSync(join(dir, day), "utf8").trimEnd().split("\n")).map((line) => JSON.parse(line).type);
+  assert.deepEqual(types, ["version", "result"]);
 });
 
 test("main without --events prints the failed result as a console line, and no version", () => {
