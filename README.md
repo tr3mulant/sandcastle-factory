@@ -1,6 +1,6 @@
 # sandcastle-factory
 
-Runs a coding agent on GitHub issues, one sandboxed Docker container per task, using [Sandcastle](https://github.com/mattpocock/sandcastle). It runs on an isolated homelab VM. No orchestration files go into Target Repos, and no Target Repos are listed in this one.
+Runs a coding agent on GitHub issues, one sandboxed Docker container per task, using [Sandcastle](https://github.com/mattpocock/sandcastle). No orchestration files go into Target Repos, and no Target Repos are listed in this one.
 
 ## First run
 
