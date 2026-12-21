@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
-import { emit, lease, LIMITS, type Limit, plural, resultEvent, type ResultEvent, step } from "./events.ts";
+import { emit, lease, LIMITS, type Limit, logContext, logTo, plural, resultEvent, type ResultEvent, step } from "./events.ts";
+import { agentLog, buildLog, pruneLogs } from "./logs.ts";
 import { resetsAt, runFailure, type RunFailure } from "./run-failure.ts";
 import { installScript, mergePackageList, planRun } from "./run-plan.ts";
 import { isStop, type Stop } from "./stop.ts";
@@ -40,6 +41,9 @@ export const CREDENTIALS = [
 
 /** The most of one Target Repo file Detection reads. */
 const MAX_FILE = 64 * 1024 * 1024;
+
+/** The exact model ID the agent runs, as it goes to the provider and into the agent log's name. */
+const MODEL = "claude-opus-5-5";
 
 const PROMPT = fileURLToPath(new URL("../prompts/work-issue.md", import.meta.url));
 /** What the prompt tells the agent to print when it's done; it ends Sandcastle's loop. */
@@ -218,7 +222,16 @@ export async function work(args: readonly string[], env: Record<string, string |
       throw error;
     }
   };
+  // Every log the run writes goes under .logs/, the factory log from the first event; logs older than 30 days go first.
+  const logs = at(".logs");
+  logTo(logs);
+  try {
+    pruneLogs(logs, new Date());
+  } catch (error) {
+    emit({ type: "message", level: "warning", text: `can't delete old logs in ${logs}: ${(error as Error).message}` });
+  }
   const { repo, ghToken, clonePath } = stopOn(parseTarget(args, env));
+  logContext({ repo });
   const clone = at(clonePath);
   const cloneLimit = envLimit(env, "FACTORY_CLONE_TIMEOUT", LIMITS.network);
   const buildLimit = envLimit(env, "FACTORY_BUILD_TIMEOUT", LIMITS.build);
@@ -261,12 +274,13 @@ export async function work(args: readonly string[], env: Record<string, string |
     { read: (file) => (has(file) ? gitRead(file, ["show", `origin/HEAD:${file}`]) : undefined), exists: has },
   ));
   const { issue, fresh, freshCommand } = plan.target;
+  logContext({ issue });
   const branch = `agent/issue-${issue}`;
 
   // Docker's layer cache decides what rebuilds. One identical retry heals network glitches.
-  // Output goes to a log beside Sandcastle's, never into memory; a second failure shows its end.
+  // Output goes to a log of its own, never into memory, which the retry overwrites; a second failure shows its end.
   function build(image: string, command: string, buildArgs: string[], { input, hint, action = "build" }: { input?: string; hint?: string; action?: "build" | "pull" } = {}) {
-    const log = join(clone, ".sandcastle/logs", `${action}-${image.replace(/[:/]/g, "-")}.log`);
+    const log = buildLog(logs, { repo, issue, action, image }, new Date());
     mkdirSync(dirname(log), { recursive: true });
     emit({ type: "build", action, image, phase: "start" });
     for (let attempt = 1; ; attempt++) {
@@ -495,18 +509,23 @@ export async function work(args: readonly string[], env: Record<string, string |
         emit({ type: "install", ok });
       }
 
+      // No session capture: the agent log has it all, and the factory never resumes a session.
+      const agent = claudeCode(MODEL, { captureSessions: false });
+      const log = agentLog(logs, { repo, issue, agent: agent.name, model: MODEL }, new Date());
+      step("agent", { agent: agent.name, model: MODEL, log });
       // Sandcastle resets its idle timer on every line the agent prints, most of which aren't relayed: renew the lease at most once a minute.
-      step("agent");
       let renewed = Date.now();
       return await sandbox.run({
         name: `${repo}#${issue}`,
         idleTimeoutSeconds: LIMITS.agent.timeout,
-        agent: claudeCode("claude-opus-5-5"),
+        agent,
         promptFile: PROMPT,
-        // A file, so the run keeps a log; its agent events also reach the console as plain lines.
+        // The agent log, written as the agent works; verbose adds its raw output lines, so tool results are in it too.
+        // The agent's text and tool calls also reach the console as plain lines.
         logging: {
           type: "file",
-          path: join(clone, ".sandcastle/logs", `${branch.replace("/", "-")}.log`),
+          path: log,
+          verbose: true,
           onAgentStreamEvent: (event) => {
             if (event.type === "text") {
               // The signal is for Sandcastle, not the dev.

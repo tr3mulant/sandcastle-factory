@@ -2,11 +2,11 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CreateSandboxOptions, Sandbox, SandboxRunOptions } from "@ai-hero/sandcastle";
-import { eventsTo, exitCode, jsonLine, LIMITS, type ResultEvent } from "../src/events.ts";
+import { emit, eventsTo, exitCode, LIMITS, type ResultEvent } from "../src/events.ts";
 import { CREDENTIALS, type Deps, resultOf, StopError, work } from "../src/work.ts";
 import { DEFAULT_SIGNATURE } from "../src/target.ts";
 import { sandcastleError } from "./sandcastle-error.ts";
@@ -163,7 +163,7 @@ function setup(files: Record<string, string>, { devcontainerCli = true, env = {}
 
 /**
  * Runs `go` as main does under --events: its events as JSON lines into `lines` and `trace`, then its result (a throw
- * included), and checks every line against the Frontend Protocol schema.
+ * included) emitted after it returns, and checks every line against the Frontend Protocol schema.
  */
 async function asFrontendSees(go: () => Promise<ResultEvent>, lines: string[], trace: string) {
   lines.length = 0;
@@ -173,7 +173,7 @@ async function asFrontendSees(go: () => Promise<ResultEvent>, lines: string[], t
   });
   try {
     const result = await resultOf(go());
-    lines.push(jsonLine(result));
+    emit(result);
     assertProtocol(lines);
     return result;
   } finally {
@@ -266,6 +266,10 @@ test("B1: a file over the 64 MiB cap stops the run and names the file", async ()
   assert.equal(s.runs.length, 0);
 });
 
+/** A log of `kind` for acme/widget-api in the factory's .logs/, stamped with a UTC second and ending `-<name>.log`. */
+const logPath = (root: string, kind: "agents" | "builds", name: string) =>
+  new RegExp(`^${join(root, ".logs", kind, "acme/widget-api")}/\\d{4}-\\d\\d-\\d\\dT\\d{6}Z-${name.replaceAll(".", "\\.")}\\.log$`);
+
 // 200 lines plus the fake's own failure line: the last 100 start at line 102.
 const tail100 = [...Array.from({ length: 99 }, (_, i) => `output line ${i + 102}`), "fake docker failed"].join("\n");
 
@@ -290,8 +294,8 @@ test("B2: a build that fails twice shows its last 100 lines, its log and the --f
   assert.equal(stop, "run failed after claiming. #7 handed back; no unpushed commits on agent/issue-7. Rerun: npm run work -- acme/widget-api 7");
   assert.match(s.faked("comment"), /image build failed twice for sandcastle:acme__widget-api/);
   assert.ok(error.startsWith(`${tail100}\n`), error.slice(0, 300));
-  const log = join(s.clone, ".sandcastle/logs/build-sandcastle-acme__widget-api.log");
-  assert.ok(error.includes(log), error);
+  const log = error.match(/Full output: (\S+)$/m)?.[1] ?? "";
+  assert.match(log, logPath(s.root, "builds", "7-build-sandcastle-acme__widget-api"));
   assert.ok(error.includes("npm run work -- acme/widget-api 7 --fresh"), error);
   assert.match(readFileSync(log, "utf8"), /^output line 1$/m);
   assert.equal(s.runs.length, 0);
@@ -385,7 +389,7 @@ test("P3: --fresh pulls an image-only devcontainer's image before building it", 
 test("P3: a pull that fails twice says pull, not build, and no --fresh hint", async () => {
   const s = setup({ ".devcontainer/devcontainer.json": JSON.stringify({ image: "debian:trixie" }) }, { env: { FAKE_FAIL: "2" } });
   const { error } = await failedBuild(s, "--fresh");
-  assert.ok(error.includes(`image pull failed twice for debian:trixie. Full output: ${join(s.clone, ".sandcastle/logs/pull-debian-trixie.log")}`), error);
+  assert.match(error.match(/image pull failed twice for debian:trixie\. Full output: (\S+)$/m)?.[1] ?? error, logPath(s.root, "builds", "7-pull-debian-trixie"));
   assert.doesNotMatch(error, /--fresh/);
 });
 
@@ -798,11 +802,95 @@ test("a run prints its build, claim, Steps and install, then relays the agent's 
   assert.equal(prose.join(""), "All done.\n\n");
 });
 
-test("Sandcastle logs to a file the factory names, beside the build logs", async () => {
+test("the agent logs everything, raw lines included, to an agent log in .logs/, and no session is captured", async () => {
   const s = setup({ "composer.json": composerJson });
   await logged(() => s.work());
-  const logging = s.runs[0].logging;
-  assert.equal(logging?.type === "file" && logging.path, join(s.clone, ".sandcastle/logs/agent-issue-7.log"));
+  const [{ logging, agent }] = s.runs;
+  assert.equal(logging?.type, "file");
+  assert.match(logging.type === "file" ? logging.path : "", logPath(s.root, "agents", "7-claude-code-claude-opus-5-5"));
+  assert.equal(logging.verbose, true);
+  assert.equal(agent.name, "claude-code");
+  assert.equal(agent.captureSessions, false);
+});
+
+/** The factory log's lines under `root`, every day's file. */
+const factoryLog = (root: string) => {
+  const dir = join(root, ".logs/factory");
+  return readdirSync(dir).sort().flatMap((day) => readFileSync(join(dir, day), "utf8").trimEnd().split("\n")).map((line) => JSON.parse(line));
+};
+
+/** A run whose agent prints text and a tool call, its result emitted after work() returns as main does. */
+async function loggedRun(events: boolean) {
+  const s = setup({ "composer.json": composerJson });
+  s.deps.events = events;
+  s.box.run = (options) => {
+    const send = options.logging?.type === "file" ? options.logging.onAgentStreamEvent! : () => {};
+    send({ type: "toolCall", name: "Bash", formattedArgs: "npm test", iteration: 1, timestamp: new Date() });
+    send({ type: "text", message: "All done.", iteration: 1, timestamp: new Date() });
+    return RETURNED;
+  };
+  await logged(async () => {
+    const result = await s.work();
+    // asFrontendSees emits it under --events.
+    if (!events) emit(result);
+  });
+  return s;
+}
+
+test("the factory log has the claim, each Step and the result with the repo and issue, and no lease, text or toolCall, in both modes", async () => {
+  for (const events of [false, true]) {
+    const s = await loggedRun(events);
+    const lines = factoryLog(s.root);
+    const types = lines.map((l) => l.type);
+    for (const type of ["claim", "build", "step", "result"]) assert.ok(types.includes(type), `${type} in ${types} (events: ${events})`);
+    for (const type of ["lease", "text", "toolCall"]) assert.ok(!types.includes(type), `${type} in ${types} (events: ${events})`);
+    const fields = ({ repo, issue }: { repo?: string; issue?: string }) => ({ repo, issue });
+    for (const line of lines.filter((l) => l.type === "claim" || l.type === "step" || l.type === "result")) {
+      assert.deepEqual(fields(line), { repo: "acme/widget-api", issue: "7" }, JSON.stringify(line));
+    }
+    const agent = lines.find((l) => l.type === "step" && l.name === "agent");
+    const logging = s.runs[0].logging;
+    assert.deepEqual({ ...agent, ts: undefined }, {
+      type: "step", ts: undefined, name: "agent", repo: "acme/widget-api", issue: "7",
+      agent: "claude-code", model: "claude-opus-5-5", log: logging?.type === "file" && logging.path,
+    });
+  }
+});
+
+test("--events: stdout has none of the factory log's extra fields, and the factory log has each of its lines but leases, text and tool calls", async () => {
+  const s = await loggedRun(true);
+  const stdout = s.lines.map((l) => JSON.parse(l));
+  for (const event of stdout) for (const key of ["repo", "agent", "model"]) assert.ok(!(key in event), JSON.stringify(event));
+  assert.deepEqual(Object.keys(stdout.find((e) => e.type === "step" && e.name === "agent")), ["type", "ts", "name"]);
+  // The version line goes out before the run starts its factory log.
+  const logged = stdout.filter((e) => !["version", "lease", "text", "toolCall"].includes(e.type));
+  const lines = factoryLog(s.root);
+  assert.equal(lines.length, logged.length);
+  for (const [i, event] of logged.entries()) assert.deepEqual(Object.fromEntries(Object.keys(event).map((k) => [k, lines[i][k]])), event);
+});
+
+test("a run deletes .logs/ files over 30 days old and keeps newer ones", async () => {
+  const s = setup({ "composer.json": composerJson });
+  const old = join(s.root, ".logs/agents/acme/widget-api/old.log");
+  const recent = join(s.root, ".logs/agents/acme/widget-api/recent.log");
+  mkdirSync(dirname(old), { recursive: true });
+  for (const [file, days] of [[old, 31], [recent, 29]] as const) {
+    writeFileSync(file, "x");
+    const at = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    utimesSync(file, at, at);
+  }
+  await logged(() => s.work());
+  assert.ok(!existsSync(old));
+  assert.ok(existsSync(recent));
+});
+
+test("a factory log that can't be written warns once and the run carries on", async () => {
+  const s = setup({ "composer.json": composerJson });
+  mkdirSync(join(s.root, ".logs"));
+  writeFileSync(join(s.root, ".logs/factory"), "not a folder");
+  const out = await logged(() => s.work());
+  assert.equal(out.error.filter((l) => l.includes("can't write the factory log")).length, 1, out.error.join("\n"));
+  assert.equal(s.runs.length, 1);
 });
 
 test("a returned run's result names its open PR", async () => {
