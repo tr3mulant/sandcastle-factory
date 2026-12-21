@@ -1,6 +1,6 @@
 # Frontend Protocol v1
 
-How a [Frontend](../GLOSSARY.md) (a program that runs the factory for a dev, such as [tidepool](https://github.com/tr3mulant/tidepool)) drives the factory. [`frontend-protocol.schema.json`](frontend-protocol.schema.json) is the reference for every stdout line. Why there's no version flag and only the latest major is served: [ADR 0001](adr/0001-frontend-protocol-version-declared-latest-only.md).
+How a [Frontend](../GLOSSARY.md) (a program that runs the factory for a dev) drives the factory. [`frontend-protocol.schema.json`](frontend-protocol.schema.json) is the reference for every stdout line. Why there's no version flag and only the latest major is served: [ADR 0001](adr/0001-frontend-protocol-version-declared-latest-only.md).
 
 ## Entry point
 

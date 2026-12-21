@@ -49,7 +49,7 @@ Undoing a claim after a run failed past the Claim Gate: unassigning the issue an
 _Avoid_: release, unclaim
 
 **Frontend**:
-A program that runs the factory for a dev through the Frontend Protocol, such as tidepool.
+A program that runs the factory for a dev through the Frontend Protocol.
 _Avoid_: client, UI, daemon
 
 **Frontend Protocol**:
