@@ -7,7 +7,7 @@ description: Model-check the Claim Gate, the claim and the Hand-back (TLA+). Use
 
 `ClaimGate.tla` models what several runs of `npm run work` do to ONE issue, one GitHub API call per step, and TLC tries every order of those steps. Tests can't: the bugs live between two `gh` calls of different processes.
 
-Sync commit: `28cad03` (the model was last compared with the covered code at this commit)
+Sync commit: `c599d09` (the model was last compared with the covered code at this commit)
 
 ## The rules
 
@@ -23,14 +23,15 @@ Sync commit: `28cad03` (the model was last compared with the covered code at thi
 .agents/skills/verifying-claim-gate/check.sh
 ```
 
-About 6 s. Needs Java 11+; the first run downloads TLC 1.7.4 (checksum-pinned) to `~/.cache/sandcastle-factory/`. Each line is one scenario (a `.cfg` beside the script):
+About 25 s: one TLC run per rule per scenario. Name scenarios as arguments to run only those. Needs Java 11+; the first run downloads TLC 1.7.4 (checksum-pinned) to `~/.cache/sandcastle-factory/`. Each line is one scenario (a `.cfg` beside the script), and `check.sh` `EXPECTED` lists the rules that break in each today:
 
-- `ok`: every rule holds. `known`: the rule listed in `check.sh` `EXPECTED` breaks, as recorded under Findings. Both exit 0.
-- `BROKEN`: a rule broke that held at the sync commit. The script prints the steps.
-- `GONE`: a known finding no longer shows. Right after a fix: go to "When the change is intended". Otherwise the model lost a step: treat as `BROKEN`.
-- `WARNING: covered code changed`: go to "When the covered code changed" before trusting any line.
+- `ok`: every rule holds. `known`: exactly the rules in `EXPECTED` break, as recorded under Findings. Exit 0.
+- `BROKEN`: a rule broke that `EXPECTED` says holds. The script prints the steps. Exit 1.
+- `GONE`: a rule in `EXPECTED` holds now. Right after a fix: go to "When the change is intended". Otherwise the model lost a step: treat as `BROKEN`. Exit 1.
+- `ERROR`: TLC failed for another reason (a parse error, a deadlock); read the log it names. Exit 1.
+- `DRIFT`: the covered code changed since the sync commit. Go to "When the covered code changed" before trusting any line. Exit 3 when every scenario is as expected.
 
-Read every `BROKEN` result, and the chart of a passing scenario, with the `/statechart` skill on `ClaimGate.tla` and the scenario's `.cfg`: it gives the shortest path to each broken rule in plain words.
+Exit 2: the script can't run (an unknown scenario name, no java, a wrong jar). Exit 4: the sync commit doesn't parse or is not in this clone (`git fetch --unshallow`); nothing ran. TLC shows only the shortest path to each broken rule, in the `<scenario>-<rule>.out` files of the TLC output folder printed last. A rule can break by more than one path, and a new path to a `known` rule stays `known`.
 
 | Scenario | Runs | Start | gh failures |
 | --- | --- | --- | --- |
@@ -41,16 +42,14 @@ Read every `BROKEN` result, and the chart of a passing scenario, with the `/stat
 
 ## What each part of the model covers
 
-Line numbers are at the sync commit.
-
 | Model | Code |
 | --- | --- |
-| `GatePasses`, `Gate` | `claimGate` jq, `src/run-plan.ts:127`; called at `src/work.ts:316` |
-| `ClaimEdit`, `ClaimSucceeds`, `ClaimThrows` | the claim `gh issue edit` and its `catch`, `src/work.ts:321-330` |
-| `ClaimLanded`, `ReadBack` | `claimLanded()`, `src/work.ts:361-371`; `partial` is `partialClaim` |
-| `HandBackReadsPr`, `HandBackReadsLabels`, `HandBackUndoes`, `HandBackEdit` | `handBack()`, `src/work.ts:151-192`: `newestPr()`, the labels read, the three branches at 164-172 |
-| `HandBackReadFails`, `"hand-back failed"` | `handBack()`'s first `catch`, `src/work.ts:173-176` |
-| `BlockEdit`, `AgentBlocks` | the blocked agent's `gh issue edit`, `prompts/work-issue.md:40` |
+| `GatePasses`, `Gate` | `claimGate` jq in `planRun()`, `src/run-plan.ts`; run by the `gh issue view` that opens the claim block of `work()`, `src/work.ts` |
+| `ClaimEdit`, `ClaimSucceeds`, `ClaimThrows` | the claim block's `gh issue edit` and its `catch` |
+| `ClaimLanded`, `ReadBack` | `claimLanded()`; `partial` is `partialClaim` |
+| `HandBackReadsPr`, `HandBackReadsLabels`, `HandBackUndoes`, `HandBackEdit` | `handBack()`: `newestPr()`, the labels read, its three branches (open PR, undo, "left as is") |
+| `HandBackReadFails`, `"hand-back failed"` | `handBack()`'s first `catch` |
+| `BlockEdit`, `AgentBlocks` | the blocked agent's `gh issue edit`, "If you are blocked" in `prompts/work-issue.md` |
 | `EditReads`, `CallLands`, `CallFails`, `Apply` | gh 2.108.0 `issue edit`, `pkg/cmd/pr/shared/editable_http.go` `UpdateIssue` in cli/cli: one read, then `addLabelsToLabelable`, `removeLabelsFromLabelable` and `replaceActorsForAssignable` as concurrent calls; the assignee list sent is the one READ, plus or minus `@me` (`editable.go` `AssigneeLogins`) |
 
 Each action is one API call, or a local decision between two calls.
@@ -60,7 +59,7 @@ Each action is one API call, or a local decision between two calls.
 1. `git diff <sync commit> -- src/work.ts src/run-plan.ts prompts/work-issue.md`.
 2. For each hunk, find its row above and make the model say what the code now says: a changed condition changes its operator; a new `gh` call is a new action (a read and a later decision are two steps); a new failure path is a new `pc` value.
 3. Run `check.sh`. A hunk outside every row (the image build, the sandbox) needs no model change.
-4. Only when every row matches the code at HEAD, set `Sync commit` above to HEAD and update the line numbers.
+4. Only when every row matches the code at HEAD, set `Sync commit` above to the newest commit on `main` whose covered code is HEAD's (`git diff --quiet <commit> HEAD -- <covered files>`). A branch commit goes missing after a squash or rebase merge, and the script then exits 4. A branch that changes covered code exits 3 until it is merged and the sync commit set.
 
 ## Real bug or modeling error
 
@@ -68,22 +67,26 @@ Replay the printed steps against the code, one step per `gh` call, using the tab
 
 ## When the change is intended
 
-A fix for a finding: change the model as above, then in `check.sh` `EXPECTED` set that scenario to `holds` and delete the finding below. With #83 fixed, both `concurrent-*` scenarios must hold all three rules, not only `NoDoubleClaim`.
+A fix for a finding: change the model as above and run `check.sh`. For each `GONE` rule, take it out of that scenario's `EXPECTED`. For each `BROKEN` rule, replay its steps as in "Real bug or modeling error": add it to `EXPECTED` only if it is a finding or an accepted limit, and name which in the why column. Delete a finding below once no scenario lists it.
+
+#83's fix must make `concurrent-*` hold `NoDoubleClaim`; their `NoStuckClaim` and `BackInAQueue` stay in `EXPECTED` while #99 is open. #83's Decision, step 5, refuses with no Hand-back when the claim comments' read-back fails, and accepts the claim left stuck. Model that read-back as a call that fails where `ClaimCanFail` is TRUE: the stuck claim it leaves is an accepted limit, like `hand-back-gh-fails`.
 
 ## Findings at the sync commit
 
 **#83, double claim (`concurrent-*`, `NoDoubleClaim`).** Run A passes the Claim Gate; run B passes it before A's claim edit lands; both edits succeed (same login: adding what is there is a no-op; own logins: B's `replaceActorsForAssignable` sends only B, the assignees it read were empty); both emit `claimed:true`. Nothing reads the issue back after a claim edit that succeeds.
 
-**#99, Hand-back race (`start-during-hand-back`, `NoStuckClaim` and `BackInAQueue`).** Needs no gh failure and no two runs past the gate together:
-1. Run A claims, fails, and its Hand-back edit (`src/work.ts:168`) starts: three concurrent API calls.
+**#99, Hand-back race (`start-during-hand-back` and `concurrent-*`, `NoStuckClaim` and `BackInAQueue`).** Needs no gh failure and no two runs past the gate together:
+1. Run A claims, fails, and its Hand-back edit (`handBack()`'s undo branch) starts: three concurrent API calls.
 2. The unassign and `add ready-for-agent` land; `remove agent:working` is still in flight.
 3. Run B's Claim Gate sees `ready-for-agent` and no assignee: it passes. B's claim edit lands; its `add agent:working` is a no-op.
 4. A's `remove agent:working` lands. B is assigned and working, with no `agent:working` label.
-5. B fails. Its Hand-back finds no `agent:working` and `partialClaim` false: "left as is" (`src/work.ts:171`). The issue stays assigned with no `ready-for-agent`.
+5. B fails. Its Hand-back finds no `agent:working` and `partialClaim` false: "left as is". The issue stays assigned with no `ready-for-agent`.
 
 The window is the gap between gh's concurrent calls, so it needs one slow or retried call and a dispatcher that reruns at once. Not replayed against live GitHub; a fake `gh` that delays `removeLabelsFromLabelable` would settle it.
 
-**Accepted limit (`hand-back-gh-fails`).** When a Hand-back `gh` call fails, the issue stays claimed and `handBack()` prints "Reset it by hand".
+These steps are behaviors of `concurrent-*` too. There TLC's shortest paths start with both runs past the gate (#83), and B's claim edit straddles A's Hand-back edit. One of them, in `concurrent-one-login`, ends with no assignee and no label: B's `remove ready-for-agent` lands after A's `add ready-for-agent`. Read step by step, #83's Decision and both fixes proposed in #99 leave that path open; not model-checked yet.
+
+**Accepted limit (`hand-back-gh-fails`, `NoStuckClaim` and `BackInAQueue`).** When a Hand-back `gh` call fails, the issue stays claimed and `handBack()` prints "Reset it by hand".
 
 ## Scope
 
@@ -94,7 +97,7 @@ Assumed:
 - An agent needs longer to open a PR or to mark itself blocked than another run spends in its claim or Hand-back (`AgentOutlastsGhCalls`; each gh call is cut off at `LIMITS.gh`, 60 s). Failing at once is allowed.
 - The Target Repo's sandbox has a `gh` whose `issue edit` works like 2.108.0.
 
-Left out: `--events` mode, where the Frontend does the Hand-back; a run killed before its Hand-back; humans editing the issue mid-run; a run failing after its PR opened; the Claim Gate's own `gh` calls failing (they refuse, changing nothing); more than one issue.
+Left out: `--events` mode, where the Frontend does the Hand-back; a run killed before its Hand-back; humans editing the issue mid-run; a run failing after its PR opened; the blocked agent's own `gh issue edit` failing; the Claim Gate's own `gh` calls failing (they refuse, changing nothing); more than one issue.
 
 ## Seen failing
 
