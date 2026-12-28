@@ -1,5 +1,7 @@
 import type { SandboxRunResult } from "@ai-hero/sandcastle";
-import { writeSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeSync } from "node:fs";
+import { dirname } from "node:path";
+import { factoryLog } from "./logs.ts";
 
 /** The Frontend Protocol major the --events stream speaks: its first line, and the schema in docs/frontend-protocol.schema.json. */
 export const PROTOCOL = 1;
@@ -93,9 +95,9 @@ const STEPS = { sandbox: "starting the sandbox", install: "installing dependenci
 /** One stage of the agent run. */
 export type Step = keyof typeof STEPS;
 
-/** Announces a Step and declares its lease, right before it starts. Returns the Step's timeout in ms. */
-export function step(name: Step): number {
-  emit({ type: "step", name });
+/** Announces a Step and declares its lease, right before it starts; `logOnly` goes to the factory log alone. Returns the Step's timeout in ms. */
+export function step(name: Step, logOnly?: Record<string, string>): number {
+  emit({ type: "step", name }, logOnly);
   return lease(LIMITS[name]);
 }
 
@@ -187,8 +189,12 @@ let jsonOut: ((line: string) => void) | undefined;
 export function eventsTo(write?: (line: string) => void) {
   jsonOut = write;
   if (!write) return;
-  emit({ type: "version", protocol: PROTOCOL });
+  // Not emit(): if the factory log can't be written, logging `version` emits a warning, which must come after `version` and its lease.
+  const version: RunEvent = { type: "version", protocol: PROTOCOL };
+  const ts = new Date();
+  write(jsonLine(version, ts));
   lease(LIMITS.local);
+  log(version, ts);
 }
 
 /**
@@ -216,9 +222,46 @@ function writeAll(text: string) {
   }
 }
 
-/** The only way a run reports progress: prints the event, problems on stderr; or its JSON line. */
-export function emit(event: RunEvent) {
-  if (jsonOut) return jsonOut(jsonLine(event));
+/** The factory log's folder, the run's repo and issue once known, and whether a failed write has warned. Unset: no factory log. */
+let factory: { logs: string; context: { repo?: string; issue?: string }; warned: boolean } | undefined;
+
+/** Appends every event from here on to the factory log under `logs`, starting a run with no repo or issue. */
+export function logTo(logs: string) {
+  factory = { logs, context: {}, warned: false };
+}
+
+/** Adds the run's repo, then its issue, to every factory log line from here on. */
+export function logContext(fields: { repo: string } | { issue: string }) {
+  if (factory) Object.assign(factory.context, fields);
+}
+
+/** Events the factory log leaves out: a lease is only for the Frontend, and the agent log has the agent's text and tool calls. */
+const UNLOGGED = new Set<RunEvent["type"]>(["lease", "text", "toolCall"]);
+
+/**
+ * Appends the event to the factory log as its --events fields plus the run's context and `logOnly`, in one write, so
+ * concurrent runs don't split each other's lines. A failed write warns once and the run carries on.
+ */
+function log(event: RunEvent, ts: Date, logOnly?: Record<string, string>) {
+  if (!factory || UNLOGGED.has(event.type)) return;
+  const { type, ...payload } = event;
+  const path = factoryLog(factory.logs, ts);
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    appendFileSync(path, `${JSON.stringify({ type, ts: ts.toISOString(), ...factory.context, ...payload, ...logOnly })}\n`);
+  } catch (error) {
+    if (factory.warned) return;
+    // Set first: the warning is logged too, and fails the same way.
+    factory.warned = true;
+    emit({ type: "message", level: "warning", text: `can't write the factory log ${path}: ${(error as Error).message}` });
+  }
+}
+
+/** The only way a run reports progress: prints the event, problems on stderr; or its JSON line. Either way the factory log gets it, with `logOnly`. */
+export function emit(event: RunEvent, logOnly?: Record<string, string>) {
+  const ts = new Date();
+  log(event, ts, logOnly);
+  if (jsonOut) return jsonOut(jsonLine(event, ts));
   if (event.type === "lease") return;
   const out = render(event);
   if (event.type === "text") {

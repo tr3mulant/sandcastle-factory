@@ -80,9 +80,9 @@ Each run first updates itself: `git pull --ff-only` (so `main` of this repo is w
 - clones the Target Repo into `.repos/<owner>/<repo>` on first use, or fetches `origin` on later runs. The token is passed to git through a one-shot credential helper, so it never lands in the clone's `.git/config` or remote URL. `.sandcastle/` (Sandcastle's scratch folder) is added to the clone's `.git/info/exclude`.
 - deletes the clone's local `agent/*` branches whose newest PR is merged or closed, printing `pruned agent/issue-<n> (PR #<m> merged)` for each. Branches with an open PR or no PR, branches with commits their PR never got, and branches checked out in a worktree, stay. A failed lookup only warns. This is why a re-run of an issue whose PR was closed starts fresh from `origin/HEAD`.
 - runs the Claim Gate and claims the issue, on the host before any build: it stops unless the issue has `ready-for-agent` and no assignee, then assigns the token's owner and swaps `ready-for-agent` → `agent:working`, printing `claimed #<n>`. A refusal, or any `gh` failure here, prints `#<n> not claimed: <why>` and stops the run with `claim refused`. From here on, any failure hands the issue back (under `--events`, the Frontend does).
-- builds `sandcastle:<owner>__<repo>` (lowercased) and prints which base it used, a `building image …` line before each build and `image ready: …` after it (`using override Dockerfile`, `using devcontainer <path>`, or e.g. `detected: php 8.4, ext intl gd, composer`). Docker's layer cache decides what rebuilds, so a run with nothing changed takes a second or so. The agent and its skills rebuild once a day (a `CACHE_DATE` build arg set to today sits just above their install); the toolchain layers stay cached. Build output goes to `.repos/<owner>/<repo>/.sandcastle/logs/build-<image>.log`. A failed build is retried once; a second failure stops the run, shows the log's last 100 lines and its path, and prints the `--fresh` command to run (and, with a Package List, the list's path, since `--fresh` never touches it).
+- builds `sandcastle:<owner>__<repo>` (lowercased) and prints which base it used, a `building image …` line before each build and `image ready: …` after it (`using override Dockerfile`, `using devcontainer <path>`, or e.g. `detected: php 8.4, ext intl gd, composer`). Docker's layer cache decides what rebuilds, so a run with nothing changed takes a second or so. The agent and its skills rebuild once a day (a `CACHE_DATE` build arg set to today sits just above their install); the toolchain layers stay cached. Build output goes to a build log (see [Logs](#logs)). A failed build is retried once; a second failure stops the run, shows the log's last 100 lines and its path, and prints the `--fresh` command to run (and, with a Package List, the list's path, since `--fresh` never touches it).
 - branches `agent/issue-<n>` from `origin/HEAD` in a Sandcastle worktree, so the clone's own working tree is never touched.
-- prints the run's progress as plain lines (safe under `nohup … > out.log`): the install outcome, the agent's prose and a `▸ <tool>: <argument>` line per tool call. Sandcastle's full log goes to `.repos/<owner>/<repo>/.sandcastle/logs/agent-issue-<n>.log`. The last line is always the result: `done: PR <url> (<k> commits on agent/issue-<n>)`, `done: no PR …` when the agent marked itself blocked, or `failed: <reason>` (including an agent that stopped without signaling it finished).
+- prints the run's progress as plain lines (safe under `nohup … > out.log`): the install outcome, the agent's prose and a `▸ <tool>: <argument>` line per tool call. Everything the agent does goes to its agent log (see [Logs](#logs)). The last line is always the result: `done: PR <url> (<k> commits on agent/issue-<n>)`, `done: no PR …` when the agent marked itself blocked, or `failed: <reason>` (including an agent that stopped without signaling it finished).
 
 To refresh the image, add `--fresh`. It's the only refresh: it builds with `--pull --no-cache` (and `devcontainer build --no-cache` for a devcontainer base, after a `docker pull` of its image when it has an `image` and no `features`) and leaves the Override, the `.repos/` clone and everything else alone. The run prints this command for you when the build fails twice or the sandbox doesn't start.
 
@@ -96,6 +96,24 @@ What happens in the sandbox:
 2. **Implement:** the agent works the issue with the `implement` skill from mattpocock-skills (tdd, tests, code-review skill, commit).
 3. **Ship:** it reruns the repo's checks, pushes `agent/issue-<n>` and opens a PR (`Closes #<n>`) for a human to review and merge.
 4. **Blocked:** it comments on the issue and swaps `agent:working` → `ready-for-human` instead.
+
+### Logs
+
+Every log the factory writes lives in `.logs/` in the factory checkout, which git ignores. Dates and times are UTC:
+
+```text
+.logs/
+  factory/2026-12-20.log
+  agents/<owner>/<repo>/2026-12-20T143005Z-<issue>-<agent>-<model>.log
+  builds/<owner>/<repo>/2026-12-20T142810Z-<issue>-build-<image>.log
+  builds/<owner>/<repo>/2026-12-20T142810Z-<issue>-pull-<image>.log
+```
+
+- **Factory log**: one file per day, shared by all runs, one JSON object per line. Each line is an event with the same fields as its `--events` line (leases, the agent's text and tool calls left out), plus the repo and issue once known. The line for the agent's Step also names the agent, its model and its agent log.
+- **Agent log**: one file per agent run, written as the agent works: its text, every tool call and every tool result. `<agent>` is the Sandcastle provider's name (`claude-code`), `<model>` the exact model ID (`claude-opus-5-5`), with `/` and `:` turned into `-`.
+- **Build log**: one file per image build or pull; its one retry overwrites it.
+
+At the start of each run, `.log` files under `.logs/` last modified over 30 days ago are deleted. Symlinks are never followed.
 
 ### Frontend protocol
 
