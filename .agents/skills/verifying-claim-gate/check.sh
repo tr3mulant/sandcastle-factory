@@ -1,27 +1,23 @@
 #!/usr/bin/env bash
-# Checks ClaimGate.tla with TLC, each rule of each scenario below in its own run, and compares
-# the rules that break with the ones expected to break today. One run per rule because with
-# -continue TLC 1.7.4 reports only the first rule a state breaks, and still ends "No error has been found".
+# Checks ClaimGate.tla with TLC, each rule of each scenario (a .cfg beside this script) in its own
+# run, and compares the rules that break with the ones its first line expects to break today:
+#   \* expect: holds    or    \* expect: <rules> | <why: a finding or an accepted limit>
+# One run per rule because with -continue TLC 1.7.4 reports only the first rule a state breaks,
+# and still ends "No error has been found".
 # Usage: check.sh [scenario ...]   (no arguments: all of them)
 # Exit 0: every scenario as expected, and the covered code is as at the sync commit.
 #      1: a scenario is not as expected (BROKEN, GONE or ERROR); wins over 3.
-#      2: can't run: an unknown scenario, no java, or a jar that isn't TLC 1.7.4.
+#      2: can't run: a .cfg without its expect line, an unknown scenario, no java, or a jar that isn't TLC 1.7.4.
 #      3: every scenario as expected, but the covered code changed since the sync commit (DRIFT).
 #      4: SKILL.md's sync commit doesn't parse or isn't in this clone; nothing ran.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# scenario (its .cfg) | the rules known to break today, or "holds" | why
-EXPECTED='
-back-to-back-one-login|holds|
-back-to-back-own-logins|holds|
-concurrent-one-login|NoDoubleClaim NoStuckClaim BackInAQueue|findings: issues #83 and #99
-concurrent-own-logins|NoDoubleClaim NoStuckClaim BackInAQueue|findings: issues #83 and #99
-start-during-hand-back|NoStuckClaim BackInAQueue|finding: issue #99
-hand-back-gh-fails|NoStuckClaim BackInAQueue|accepted limit: handBack() tells the dev to reset the issue by hand
-'
-
-scenarios=$(echo $(echo "$EXPECTED" | cut -d'|' -f1))
+scenarios=$(echo $(printf '%s\n' *.cfg | LC_ALL=C sort | sed 's/\.cfg$//'))
+for scenario in $scenarios; do
+  head -n 1 "$scenario.cfg" | grep -qE '^\\\* expect: (holds|[A-Za-z]+( [A-Za-z]+)* \| .+)$' ||
+    { echo "$scenario.cfg must start \"\\* expect: holds\" or \"\\* expect: <rules> | <why>\"" >&2; exit 2; }
+done
 for arg in "$@"; do
   case " $scenarios " in *" $arg "*) ;; *) echo "No scenario \"$arg\". The scenarios: $scenarios" >&2; exit 2 ;; esac
 done
@@ -59,12 +55,13 @@ fi
 
 out=$(mktemp -d "${TMPDIR:-/tmp}/claim-gate-check.XXXXXX")
 status=0
-while IFS='|' read -r scenario expected why; do
-  [ -n "$scenario" ] || continue
+for scenario in $scenarios; do
   if [ $# -gt 0 ] && [[ " $* " != *" $scenario "* ]]; then continue; fi
+  IFS='|' read -r expected why < <(head -n 1 "$scenario.cfg" | sed 's/^\\\* expect: //')
+  why=${why# }
   rules=$(echo $(sed '1,/^INVARIANTS/d' "$scenario.cfg"))
   for rule in $expected; do
-    case " holds $rules " in *" $rule "*) ;; *) echo "ERROR  $scenario: EXPECTED names $rule, which $scenario.cfg doesn't check"; status=1 ;; esac
+    case " holds $rules " in *" $rule "*) ;; *) echo "ERROR  $scenario: its expect line names $rule, which $scenario.cfg doesn't check"; status=1 ;; esac
   done
   broke='' off=0
   for rule in $rules; do
@@ -95,7 +92,7 @@ while IFS='|' read -r scenario expected why; do
   else
     echo "known  $scenario:$broke break ($why)"
   fi
-done <<<"$EXPECTED"
+done
 
 echo
 echo "TLC output: $out"

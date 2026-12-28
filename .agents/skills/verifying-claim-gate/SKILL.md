@@ -23,22 +23,15 @@ Sync commit: `c599d09` (the model was last compared with the covered code at thi
 .agents/skills/verifying-claim-gate/check.sh
 ```
 
-About 25 s: one TLC run per rule per scenario. Name scenarios as arguments to run only those. Needs Java 11+; the first run downloads TLC 1.7.4 (checksum-pinned) to `~/.cache/sandcastle-factory/`. Each line is one scenario (a `.cfg` beside the script), and `check.sh` `EXPECTED` lists the rules that break in each today:
+About 25 s: one TLC run per rule per scenario. Name scenarios as arguments to run only those. Needs Java 11+; the first run downloads TLC 1.7.4 (checksum-pinned) to `~/.cache/sandcastle-factory/`. Each line is one scenario: a `.cfg` beside the script, whose constants the CONSTANTS comments at the top of `ClaimGate.tla` explain. The `.cfg`'s first line, its expect line, lists the rules that break in it today and why: `\* expect: holds` or `\* expect: <rules> | <why>`.
 
-- `ok`: every rule holds. `known`: exactly the rules in `EXPECTED` break, as recorded under Findings. Exit 0.
-- `BROKEN`: a rule broke that `EXPECTED` says holds. The script prints the steps. Exit 1.
-- `GONE`: a rule in `EXPECTED` holds now. Right after a fix: go to "When the change is intended". Otherwise the model lost a step: treat as `BROKEN`. Exit 1.
+- `ok`: every rule holds. `known`: exactly the rules in the expect line break, as recorded under Findings. Exit 0.
+- `BROKEN`: a rule broke that the expect line says holds. The script prints the steps. Exit 1.
+- `GONE`: a rule in the expect line holds now. Right after a fix: go to "When the change is intended". Otherwise the model lost a step: treat as `BROKEN`. Exit 1.
 - `ERROR`: TLC failed for another reason (a parse error, a deadlock); read the log it names. Exit 1.
 - `DRIFT`: the covered code changed since the sync commit. Go to "When the covered code changed" before trusting any line. Exit 3 when every scenario is as expected.
 
-Exit 2: the script can't run (an unknown scenario name, no java, a wrong jar). Exit 4: the sync commit doesn't parse or is not in this clone (`git fetch --unshallow`); nothing ran. TLC shows only the shortest path to each broken rule, in the `<scenario>-<rule>.out` files of the TLC output folder printed last. A rule can break by more than one path, and a new path to a `known` rule stays `known`.
-
-| Scenario | Runs | Start | gh failures |
-| --- | --- | --- | --- |
-| `back-to-back-one-login`, `-own-logins` | 3 | only when no other run is in flight | claim edit, `claimLanded()` read |
-| `concurrent-one-login`, `-own-logins` | 2 | any time | claim edit, `claimLanded()` read |
-| `start-during-hand-back` | 2 | any time the other run is in its Hand-back | none |
-| `hand-back-gh-fails` | 1 | | all, the Hand-back's included |
+Exit 2: the script can't run (a `.cfg` without its expect line, an unknown scenario name, no java, a wrong jar). Exit 4: the sync commit doesn't parse or is not in this clone (`git fetch --unshallow`); nothing ran. TLC shows only the shortest path to each broken rule, in the `<scenario>-<rule>.out` files of the TLC output folder printed last. A rule can break by more than one path, and a new path to a `known` rule stays `known`.
 
 ## What each part of the model covers
 
@@ -67,9 +60,9 @@ Replay the printed steps against the code, one step per `gh` call, using the tab
 
 ## When the change is intended
 
-A fix for a finding: change the model as above and run `check.sh`. For each `GONE` rule, take it out of that scenario's `EXPECTED`. For each `BROKEN` rule, replay its steps as in "Real bug or modeling error": add it to `EXPECTED` only if it is a finding or an accepted limit, and name which in the why column. Delete a finding below once no scenario lists it.
+A fix for a finding: change the model as above and run `check.sh`. For each `GONE` rule, take it out of the expect line of that scenario's `.cfg` (`holds` when none is left). For each `BROKEN` rule, replay its steps as in "Real bug or modeling error": add it to the expect line only if it is a finding or an accepted limit, and name which after the `|`. Delete a finding below once no expect line names it. A new scenario is a new `.cfg` with its expect line; `check.sh` runs every `.cfg` beside it.
 
-#83's fix must make `concurrent-*` hold `NoDoubleClaim`; their `NoStuckClaim` and `BackInAQueue` stay in `EXPECTED` while #99 is open. #83's Decision, step 5, refuses with no Hand-back when the claim comments' read-back fails, and accepts the claim left stuck. Model that read-back as a call that fails where `ClaimCanFail` is TRUE: the stuck claim it leaves is an accepted limit, like `hand-back-gh-fails`.
+#83's fix must make `concurrent-*` hold `NoDoubleClaim`; their `NoStuckClaim` and `BackInAQueue` stay in their expect lines while #99 is open. #83's Decision, step 5, refuses with no Hand-back when the claim comments' read-back fails, and accepts the claim left stuck. Model that read-back as a call that fails where `ClaimCanFail` is TRUE: the stuck claim it leaves is an accepted limit, like `hand-back-gh-fails`.
 
 ## Findings at the sync commit
 
