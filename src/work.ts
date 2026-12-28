@@ -1,6 +1,7 @@
 import { claudeCode, type CreateSandboxOptions, type Sandbox, type SandboxRunResult } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -51,6 +52,15 @@ const MODEL = "claude-opus-5-5";
 const PROMPT = fileURLToPath(new URL("../prompts/work-issue.md", import.meta.url));
 /** What the prompt tells the agent to print when it's done; it ends Sandcastle's loop. */
 const COMPLETION_SIGNAL = "<promise>COMPLETE</promise>";
+
+/** A claim comment on the issue: its comment ID, the run ID in its marker line, and who posted it. */
+type Claim = { id: number; run: string; login: string };
+
+/**
+ * The issue timeline's --jq, run on each page: one JSON line per ready-for-agent label (`{}`) and
+ * per claim comment (a Claim), in order, so the output stays small.
+ */
+const CLAIMS = '.[] | if .event == "labeled" and .label.name == "ready-for-agent" then {} elif .event == "commented" then (.body // "" | split("\\n")[] | capture("^<!-- factory-claim (?<run>[0-9a-f-]+) -->$")) as {$run} | {id, run: $run, login: .user.login} else empty end | tojson';
 
 /**
  * True when every commit on `branch` is in the PR's head, so deleting the branch loses nothing.
@@ -342,6 +352,50 @@ export async function work(args: readonly string[], env: Record<string, string |
     if (!claimLanded()) refuse(ghReason(error));
     emit({ type: "claim", issue, claimed: true });
     return failedAfterClaim({ kind: "other", agent: false, reason: `claiming #${issue} failed partway: ${ghReason(error)}`, dirty: false }, {}, { partialClaim: true });
+  }
+  // Two runs can both pass the gate and both edits succeed, so a claim comment breaks the tie: of
+  // those since the issue last got ready-for-agent, the lowest ID wins. A run that can't tell
+  // refuses with no Hand-back, which could strip a live winner's claim.
+  const run = randomUUID();
+  try {
+    gh(ghEnv, ["issue", "comment", issue, "--repo", repo, "--body-file", "-"], `${plan.target.signature}\n\n<!-- factory-claim ${run} -->\nClaimed by a factory run.`);
+  } catch (error) {
+    refuse(ghReason(error));
+  }
+  const readClaims = () => {
+    let claims: Claim[] = [];
+    for (const line of gh(ghEnv, ["api", `repos/${repo}/issues/${issue}/timeline`, "--paginate", "--jq", CLAIMS]).split("\n").filter(Boolean)) {
+      const event = JSON.parse(line) as Claim | { id?: undefined };
+      claims = event.id === undefined ? [] : [...claims, event];
+    }
+    // The timeline may lag behind the comment.
+    if (!claims.some((c) => c.run === run)) throw new Error("this run's claim comment isn't in the issue's timeline");
+    return claims;
+  };
+  let claims: Claim[];
+  try {
+    claims = readClaims();
+  } catch {
+    try {
+      claims = readClaims();
+    } catch (error) {
+      refuse(`can't read back the claim comments on #${issue}: ${ghReason(error)}`);
+    }
+  }
+  const winner = claims.reduce((a, b) => (b.id < a.id ? b : a));
+  if (winner.run !== run) {
+    const ours = claims.find((c) => c.run === run)!;
+    const cleanUp = (what: string, args: string[]) => {
+      try {
+        gh(ghEnv, args);
+      } catch (error) {
+        emit({ type: "message", level: "warning", text: `can't ${what}: ${ghReason(error)}` });
+      }
+    };
+    // The same login is the winner's assignee too.
+    if (ours.login !== winner.login) cleanUp(`unassign ${ours.login} from #${issue}`, ["issue", "edit", issue, "--repo", repo, "--remove-assignee", "@me"]);
+    cleanUp(`delete claim comment ${ours.id}`, ["api", "-X", "DELETE", `repos/${repo}/issues/comments/${ours.id}`]);
+    refuse(`another run claimed #${issue} first (claim comment ${winner.id} by ${winner.login})`);
   }
   emit({ type: "claim", issue, claimed: true });
 
