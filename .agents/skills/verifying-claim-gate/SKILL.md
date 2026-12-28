@@ -23,7 +23,7 @@ Sync commit: `c599d09` (the model was last compared with the covered code at thi
 .agents/skills/verifying-claim-gate/check.sh
 ```
 
-About 25 s: one TLC run per rule per scenario. Name scenarios as arguments to run only those. Needs Java 11+; the first run downloads TLC 1.7.4 (checksum-pinned) to `~/.cache/sandcastle-factory/`. Each line is one scenario: a `.cfg` beside the script, whose constants the CONSTANTS comments at the top of `ClaimGate.tla` explain. The `.cfg`'s first line, its expect line, lists the rules that break in it today and why: `\* expect: holds` or `\* expect: <rules> | <why>`.
+About 20 s: one TLC run per rule per scenario, about 1 s each. Name scenarios as arguments to run only those. Needs Java 11+; the first run downloads TLC 1.7.4 (checksum-pinned) to `~/.cache/sandcastle-factory/`. Each line is one scenario: a `.cfg` beside the script, whose constants the CONSTANTS comments at the top of `ClaimGate.tla` explain. The `.cfg`'s first line, its expect line, lists the rules that break in it today and why: `\* expect: holds` or `\* expect: <rules> | <why>`.
 
 - `ok`: every rule holds. `known`: exactly the rules in the expect line break, as recorded under Findings. Exit 0.
 - `BROKEN`: a rule broke that the expect line says holds. The script prints the steps. Exit 1.
@@ -68,6 +68,8 @@ A fix for a finding: change the model as above and run `check.sh`. For each `GON
 
 **#83, double claim (`concurrent-*`, `NoDoubleClaim`).** Run A passes the Claim Gate; run B passes it before A's claim edit lands; both edits succeed (same login: adding what is there is a no-op; own logins: B's `replaceActorsForAssignable` sends only B, the assignees it read were empty); both emit `claimed:true`. Nothing reads the issue back after a claim edit that succeeds.
 
+A second path starts the same way (`concurrent-one-login`, `BackInAQueue`): A fails at once and hands back while B's claim edit is still in flight. B's `remove ready-for-agent` lands after A's `add ready-for-agent`, and A's unassign after B's assign. B fails and takes "left as is". The issue ends with no label and no assignee. Whether #83's fix closes it is not model-checked; the steps are in a comment on PR #102.
+
 **#99, Hand-back race (`start-during-hand-back` and `concurrent-*`, `NoStuckClaim` and `BackInAQueue`).** Needs no gh failure and no two runs past the gate together:
 1. Run A claims, fails, and its Hand-back edit (`handBack()`'s undo branch) starts: three concurrent API calls.
 2. The unassign and `add ready-for-agent` land; `remove agent:working` is still in flight.
@@ -77,7 +79,7 @@ A fix for a finding: change the model as above and run `check.sh`. For each `GON
 
 The window is the gap between gh's concurrent calls, so it needs one slow or retried call and a dispatcher that reruns at once. Not replayed against live GitHub; a fake `gh` that delays `removeLabelsFromLabelable` would settle it.
 
-These steps are behaviors of `concurrent-*` too. There TLC's shortest paths start with both runs past the gate (#83), and B's claim edit straddles A's Hand-back edit. One of them, in `concurrent-one-login`, ends with no assignee and no label: B's `remove ready-for-agent` lands after A's `add ready-for-agent`. Read step by step, #83's Decision and both fixes proposed in #99 leave that path open; not model-checked yet.
+These steps are behaviors of `concurrent-*` too, so both rules stay in those expect lines after #83 is fixed. TLC's shortest paths there are not these steps: they start with both runs past the gate (#83).
 
 **Accepted limit (`hand-back-gh-fails`, `NoStuckClaim` and `BackInAQueue`).** When a Hand-back `gh` call fails, the issue stays claimed and `handBack()` prints "Reset it by hand".
 
