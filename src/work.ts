@@ -323,22 +323,23 @@ export async function work(args: readonly string[], env: Record<string, string |
   // The Claim Gate and the claim, on the host before anything slow, so the caller knows the claim
   // before an image build or install can fail. The gate refuses unless a human approved the
   // issue (ready-for-agent) and nobody has claimed it (no assignee); any gh failure refuses too.
-  const refuse = (error: unknown): never => {
-    emit({ type: "claim", issue, claimed: false, reason: ghReason(error) });
+  // Typed, so the compiler knows the code after a call is unreachable.
+  const refuse: (reason: string) => never = (reason) => {
+    emit({ type: "claim", issue, claimed: false, reason });
     throw new StopError("claim refused");
   };
   try {
     gh(ghEnv, ["issue", "view", issue, "--repo", repo, "--json", "labels,assignees", "--jq", plan.run.claimGate]);
     gh(ghEnv, ["label", "create", "agent:working", "--repo", repo, "--color", "FBCA04", "--description", "An agent is working on this issue", "--force"]);
   } catch (error) {
-    refuse(error);
+    refuse(ghReason(error));
   }
   try {
     gh(ghEnv, ["issue", "edit", issue, "--repo", repo, "--add-assignee", "@me", "--add-label", "agent:working", "--remove-label", "ready-for-agent"]);
   } catch (error) {
     // gh may have applied some or all of the edit before failing (a timeout, or one of its API calls).
     // Refuse only if none of it landed; else it's a failure past the claim, and the Hand-back undoes it.
-    if (!claimLanded()) refuse(error);
+    if (!claimLanded()) refuse(ghReason(error));
     emit({ type: "claim", issue, claimed: true });
     return failedAfterClaim({ kind: "other", agent: false, reason: `claiming #${issue} failed partway: ${ghReason(error)}`, dirty: false }, {}, { partialClaim: true });
   }
