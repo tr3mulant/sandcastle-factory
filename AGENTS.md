@@ -30,7 +30,7 @@ Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
 
 ### Verifying the Claim Gate and Hand-back
 
-Run `.agents/skills/verifying-claim-gate/check.sh` after any change to the claim block, `claimLanded()` or `handBack()` in `src/work.ts`, `claimGate` in `src/run-plan.ts`, or the blocked-agent edit in `prompts/work-issue.md`. It model-checks every order of concurrent runs' `gh` calls. See `.agents/skills/verifying-claim-gate/SKILL.md`.
+After changing the claim, the Claim Gate or the Hand-back, run `.agents/skills/verifying-claim-gate/check.sh`. See `.agents/skills/verifying-claim-gate/SKILL.md`.
 
 ### Branching
 

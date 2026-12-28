@@ -27,4 +27,4 @@ Create every worktree with plain `git worktree add` under `.agents/worktrees/`, 
 git fetch origin && git worktree add .agents/worktrees/feat-14-per-repo-config -b feat/14-per-repo-config origin/HEAD
 ```
 
-(If `origin/HEAD` is missing, run `git remote set-head origin --auto` once.) Use this path in place of any agent tool's built-in worktree location. `.agents/` is gitignored by the root `/.*` rule. Remove the worktree when done.
+(If `origin/HEAD` is missing, run `git remote set-head origin --auto` once.) Use this path in place of any agent tool's built-in worktree location. `.gitignore` ignores `.agents/worktrees/` through its `/.agents/*` rule and tracks `.agents/skills/`. Remove the worktree when done.
