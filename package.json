@@ -7,13 +7,16 @@
     "test": "node --test test/",
     "typecheck": "tsc",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "lint": "oxlint --type-aware --deny-warnings src test"
   },
   "devDependencies": {
     "@ai-hero/sandcastle": "0.20.0",
     "@devcontainers/cli": "0.93.0",
     "@types/node": "26.6.12",
     "ajv": "8.20.0",
+    "oxlint": "1.100.0",
+    "oxlint-tsgolint": "7.1.2000",
     "prettier": "3.10.3",
     "tsx": "4.23.16",
     "typescript": "7.1.2"

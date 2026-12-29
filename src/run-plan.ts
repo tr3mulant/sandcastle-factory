@@ -183,7 +183,7 @@ function devcontainerBase(
     let pull: string | undefined;
     if (fresh && imageOnly) {
       // It ends up as docker pull's argument, so nothing that reads as an option.
-      if (!/^[\w][\w.\/:@-]*$/.test(json.image as string)) {
+      if (!/^[\w][\w./:@-]*$/.test(json.image as string)) {
         return {
           stop: `${config} in ${repo} has image ${JSON.stringify(json.image)}, which isn't an image reference`,
         };

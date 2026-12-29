@@ -349,7 +349,7 @@ test("an empty --signature stops the run before the Claim Gate", async () => {
   const s = setup({ "composer.json": composerJson });
   await assert.rejects(
     s.work("--signature", " "),
-    (e: Error) => e instanceof StopError && /^usage: /.test(e.message),
+    (e: Error) => e instanceof StopError && e.message.startsWith("usage: "),
   );
   assert.ok(
     !existsSync(join(s.fake, "gh-calls")) ||
@@ -1189,7 +1189,7 @@ test("a claim edit that fails after any of it landed is a claim, then a failed r
     const events = s.lines
       .map((l) => JSON.parse(l))
       .filter((e) => e.type === "claim" || e.type === "result")
-      .map(({ ts, ...e }) => e);
+      .map(({ ts: _ts, ...e }) => e);
     assert.deepEqual(
       events,
       [
@@ -1376,7 +1376,7 @@ test("--events: a run whose claim comment came after a rival's is an ordinary re
   const claims = s.lines
     .map((l) => JSON.parse(l))
     .filter((e) => e.type === "claim")
-    .map(({ ts, ...e }) => e);
+    .map(({ ts: _ts, ...e }) => e);
   assert.deepEqual(claims, [
     {
       type: "claim",
@@ -1851,12 +1851,12 @@ test("the factory log has the claim, each Step and the result with the repo and 
     for (const type of ["claim", "build", "step", "result"])
       assert.ok(
         types.includes(type),
-        `${type} in ${types} (events: ${events})`,
+        `${type} in ${types.join(",")} (events: ${events})`,
       );
     for (const type of ["lease", "text", "toolCall"])
       assert.ok(
         !types.includes(type),
-        `${type} in ${types} (events: ${events})`,
+        `${type} in ${types.join(",")} (events: ${events})`,
       );
     const fields = ({ repo, issue }: { repo?: string; issue?: string }) => ({
       repo,
