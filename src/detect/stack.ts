@@ -23,6 +23,10 @@ export type Stack = {
   install?: string;
 };
 export type Detected = Stack | (Stop & { install?: string });
-export type Detector = (files: Files, overridePath: string) => Detected | undefined;
+export type Detector = (
+  files: Files,
+  overridePath: string,
+) => Detected | undefined;
 
-export const toolchainOnly = (overridePath: string) => `write a toolchain-only Dockerfile at ${overridePath}`;
+export const toolchainOnly = (overridePath: string) =>
+  `write a toolchain-only Dockerfile at ${overridePath}`;

@@ -75,8 +75,16 @@ export function installScript(commands: string[], dir: string): string {
 /** devcontainer.json is JSONC: drop comments, then trailing commas, leaving strings alone. */
 function parseJsonc(text: string): unknown {
   const string = /"(?:\\.|[^"\\])*"/.source;
-  const noComments = text.replace(new RegExp(`(${string})|//[^\\n]*|/\\*[\\s\\S]*?\\*/`, "g"), (_, s) => s ?? "");
-  return JSON.parse(noComments.replace(new RegExp(`(${string})|,(?=\\s*[}\\]])`, "g"), (_, s) => s ?? ""));
+  const noComments = text.replace(
+    new RegExp(`(${string})|//[^\\n]*|/\\*[\\s\\S]*?\\*/`, "g"),
+    (_, s) => s ?? "",
+  );
+  return JSON.parse(
+    noComments.replace(
+      new RegExp(`(${string})|,(?=\\s*[}\\]])`, "g"),
+      (_, s) => s ?? "",
+    ),
+  );
 }
 
 type Base = RunPlan["base"] & { dockerfile: string };
@@ -100,25 +108,41 @@ export function planRun(
   const overrides = `.overrides/${tag}`;
   const overridePath = `${overrides}/Dockerfile`;
   // Detection runs under every Base Image: its installs always apply, its stops only when it is the base.
-  const detected = STACK_PRIORITY.map((detect) => detect(targetRepo, overridePath)).filter((d) => d !== undefined);
+  const detected = STACK_PRIORITY.map((detect) =>
+    detect(targetRepo, overridePath),
+  ).filter((d) => d !== undefined);
   const override = read(overridePath);
   const skipDevcontainer = exists(`${overrides}/skip-devcontainer`);
-  const base: Base | Stop = override !== undefined
-    ? { dockerfile: override, source: "using override Dockerfile" }
-    : (skipDevcontainer ? undefined : devcontainerBase(target, targetRepo.read)) ?? detectionBase(repo, overridePath, detected);
+  const base: Base | Stop =
+    override !== undefined
+      ? { dockerfile: override, source: "using override Dockerfile" }
+      : ((skipDevcontainer
+          ? undefined
+          : devcontainerBase(target, targetRepo.read)) ??
+        detectionBase(repo, overridePath, detected));
   if (isStop(base)) return base;
   const packageList = `${overrides}/packages`;
   const packages = parsePackageList(read(packageList) ?? "", packageList);
   if (isStop(packages)) return packages;
   const factoryLayer = read(FACTORY_LAYER);
-  if (factoryLayer === undefined) return { stop: `${FACTORY_LAYER} is missing from the factory checkout` };
+  if (factoryLayer === undefined)
+    return { stop: `${FACTORY_LAYER} is missing from the factory checkout` };
   const dir = { host: `${overrides}/.run`, sandbox: RUN_MOUNT };
-  const shared = (name: string) => ({ host: `${dir.host}/${name}`, sandbox: `${dir.sandbox}/${name}` });
+  const shared = (name: string) => ({
+    host: `${dir.host}/${name}`,
+    sandbox: `${dir.sandbox}/${name}`,
+  });
   return {
     target,
     base: { source: base.source, devcontainer: base.devcontainer },
     // Every Base Image (Override, devcontainer or Detection) gets the Factory Layer.
-    image: { name: `sandcastle:${tag}`, dockerfile: buildDockerfile(base.dockerfile, factoryLayer, packages), context: overrides, packageList, packages },
+    image: {
+      name: `sandcastle:${tag}`,
+      dockerfile: buildDockerfile(base.dockerfile, factoryLayer, packages),
+      context: overrides,
+      packageList,
+      packages,
+    },
     run: {
       dir,
       record: shared(RUN_RECORD),
@@ -130,27 +154,47 @@ export function planRun(
 }
 
 /** The Target Repo's first non-compose devcontainer, if any (compose devcontainers aren't supported). */
-function devcontainerBase({ repo, tag, fresh }: Target, read: Reader): Base | Stop | undefined {
-  for (const config of [".devcontainer/devcontainer.json", ".devcontainer.json"]) {
+function devcontainerBase(
+  { repo, tag, fresh }: Target,
+  read: Reader,
+): Base | Stop | undefined {
+  for (const config of [
+    ".devcontainer/devcontainer.json",
+    ".devcontainer.json",
+  ]) {
     const text = read(config);
     if (text === undefined) continue;
-    let json: { dockerComposeFile?: unknown; image?: unknown; build?: unknown; features?: object };
+    let json: {
+      dockerComposeFile?: unknown;
+      image?: unknown;
+      build?: unknown;
+      features?: object;
+    };
     try {
       json = parseJsonc(text) as typeof json;
     } catch {
       return { stop: `${config} in ${repo} isn't valid JSON(C)` };
     }
     if (json?.dockerComposeFile !== undefined) return;
-    const imageOnly = typeof json.image === "string" && json.build === undefined && !Object.keys(json.features ?? {}).length;
+    const imageOnly =
+      typeof json.image === "string" &&
+      json.build === undefined &&
+      !Object.keys(json.features ?? {}).length;
     let pull: string | undefined;
     if (fresh && imageOnly) {
       // It ends up as docker pull's argument, so nothing that reads as an option.
-      if (!/^[\w][\w.\/:@-]*$/.test(json.image as string)) {
-        return { stop: `${config} in ${repo} has image ${JSON.stringify(json.image)}, which isn't an image reference` };
+      if (!/^[\w][\w./:@-]*$/.test(json.image as string)) {
+        return {
+          stop: `${config} in ${repo} has image ${JSON.stringify(json.image)}, which isn't an image reference`,
+        };
       }
       pull = json.image as string;
     }
     const image = `sandcastle-base:${tag}`;
-    return { dockerfile: `FROM ${image}`, source: `using devcontainer ${config}`, devcontainer: { config, image, ...(pull && { pull }) } };
+    return {
+      dockerfile: `FROM ${image}`,
+      source: `using devcontainer ${config}`,
+      devcontainer: { config, image, ...(pull && { pull }) },
+    };
   }
 }

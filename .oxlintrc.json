@@ -1,0 +1,16 @@
+{
+  "rules": {
+    "typescript/no-floating-promises": [
+      "error",
+      {
+        "allowForKnownSafeCalls": [
+          {
+            "from": "package",
+            "name": ["test", "describe", "it"],
+            "package": "node:test"
+          }
+        ]
+      }
+    ]
+  }
+}

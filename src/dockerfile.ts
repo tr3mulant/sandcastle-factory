@@ -11,7 +11,11 @@ export const FACTORY_CONTEXT = dirname(fileURLToPath(import.meta.url));
 export const FACTORY_LAYER = "src/factory-layer.Dockerfile";
 
 /** The Factory Layer, plus one apt install layer from the Package List's names, on top of any Base Image. */
-export function buildDockerfile(base: string, factoryLayerText: string, packages: string[]): string {
+export function buildDockerfile(
+  base: string,
+  factoryLayerText: string,
+  packages: string[],
+): string {
   const layer = packages.length
     ? `\n# Package List\nUSER root\nRUN apt-get update && apt-get install -y ${packages.join(" ")} && rm -rf /var/lib/apt/lists/*\nUSER agent\n`
     : "";
