@@ -796,6 +796,31 @@ test("--events: a run whose claim comment came after a rival's is an ordinary re
   assert.ok(!existsSync(join(s.fake, "calls")));
 });
 
+test("a claim edit that failed partway on an issue a rival's claim comment already holds is a refusal with no Hand-back", async () => {
+  const s = setup({ "composer.json": composerJson });
+  writeFileSync(join(s.fake, "fail-once"), "issue edit");
+  writeFileSync(join(s.fake, "issue"), JSON.stringify({ labels: [{ name: "agent:working" }], assignees: [{ login: "me" }] }));
+  // The rival's claim edit landed whole, so this run's read-back saw a claim it took for its own.
+  timeline(s.fake, claimComment(50, "me"), 50);
+  const r = await refused(undefined, s);
+  assert.equal(r.stop, "claim refused");
+  assert.ok(r.out.log.includes("#7 not claimed: another run claimed #7 first (claim comment 50 by me)"), r.out.log.join("\n"));
+  assert.ok(!r.ghCalls.some((c) => c.includes("--remove-assignee") || c.includes("--add-label ready-for-agent")), r.ghCalls.join("\n"));
+  assert.equal(r.built, false);
+});
+
+test("a claim edit that failed partway takes ready-for-agent off before the Hand-back puts it back", async () => {
+  const s = setup({ "composer.json": composerJson });
+  writeFileSync(join(s.fake, "fail-once"), "issue edit");
+  writeFileSync(join(s.fake, "issue"), JSON.stringify({ labels: [{ name: "ready-for-agent" }], assignees: [{ login: "me" }] }));
+  await logged(() => s.work());
+  const edits = s.faked("gh-calls").trim().split("\n").filter((c) => c.startsWith("issue edit")).slice(1);
+  assert.deepEqual(edits, [
+    "issue edit 7 --repo acme/widget-api --remove-label ready-for-agent",
+    "issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent",
+  ]);
+});
+
 test("a claim comment from before the issue last got ready-for-agent doesn't count", async () => {
   const s = setup({ "composer.json": composerJson });
   timeline(s.fake, claimComment(50, "rival"), 50);

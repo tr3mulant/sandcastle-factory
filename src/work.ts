@@ -344,14 +344,15 @@ export async function work(args: readonly string[], env: Record<string, string |
   } catch (error) {
     refuse(ghReason(error));
   }
+  let partialClaim: string | undefined;
   try {
     gh(ghEnv, ["issue", "edit", issue, "--repo", repo, "--add-assignee", "@me", "--add-label", "agent:working", "--remove-label", "ready-for-agent"]);
   } catch (error) {
     // gh may have applied some or all of the edit before failing (a timeout, or one of its API calls).
-    // Refuse only if none of it landed; else it's a failure past the claim, and the Hand-back undoes it.
+    // Refuse only if none of it landed; else it's a failure past the claim, and the Hand-back undoes it
+    // once this run wins the tie: another run's edit may have landed whole.
     if (!claimLanded()) refuse(ghReason(error));
-    emit({ type: "claim", issue, claimed: true });
-    return failedAfterClaim({ kind: "other", agent: false, reason: `claiming #${issue} failed partway: ${ghReason(error)}`, dirty: false }, {}, { partialClaim: true });
+    partialClaim = ghReason(error);
   }
   // Two runs can both pass the gate and both edits succeed, so a claim comment breaks the tie: of
   // those since the issue last got ready-for-agent, the lowest ID wins. A run that can't tell
@@ -383,21 +384,27 @@ export async function work(args: readonly string[], env: Record<string, string |
     }
   }
   const winner = claims.reduce((a, b) => (b.id < a.id ? b : a));
+  const ours = claims.find((c) => c.run === run)!;
+  const cleanUp = (what: string, args: string[]) => {
+    try {
+      gh(ghEnv, args);
+    } catch (error) {
+      emit({ type: "message", level: "warning", text: `can't ${what}: ${ghReason(error)}` });
+    }
+  };
   if (winner.run !== run) {
-    const ours = claims.find((c) => c.run === run)!;
-    const cleanUp = (what: string, args: string[]) => {
-      try {
-        gh(ghEnv, args);
-      } catch (error) {
-        emit({ type: "message", level: "warning", text: `can't ${what}: ${ghReason(error)}` });
-      }
-    };
     // The same login is the winner's assignee too.
     if (ours.login !== winner.login) cleanUp(`unassign ${ours.login} from #${issue}`, ["issue", "edit", issue, "--repo", repo, "--remove-assignee", "@me"]);
     cleanUp(`delete claim comment ${ours.id}`, ["api", "-X", "DELETE", `repos/${repo}/issues/comments/${ours.id}`]);
     refuse(`another run claimed #${issue} first (claim comment ${winner.id} by ${winner.login})`);
   }
   emit({ type: "claim", issue, claimed: true });
+  if (partialClaim) {
+    // The edit may have left ready-for-agent on, and then the Hand-back's re-add makes no label event
+    // to outdate this run's claim comment: the next run would lose the tie to it.
+    cleanUp(`remove ready-for-agent from #${issue}`, ["issue", "edit", issue, "--repo", repo, "--remove-label", "ready-for-agent"]);
+    return failedAfterClaim({ kind: "other", agent: false, reason: `claiming #${issue} failed partway: ${partialClaim}`, dirty: false }, {}, { partialClaim: true });
+  }
 
   // Set once the sandbox is closed: Sandcastle kept its worktree for uncommitted changes.
   let dirty = false;
