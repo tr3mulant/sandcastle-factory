@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tr3mulant/sandcastle-factory/blob/main/docs/frontend-protocol.schema.json",
   "title": "Frontend Protocol v1",
-  "description": "One stdout line of `npm run work -- … --events`. The first line is `version`, the last is `result`. See frontend-protocol.md.",
+  "description": "One stdout line of a run under `--events`. The first line is `version`, the last is `result`. See frontend-protocol.md.",
   "oneOf": [
     { "$ref": "#/$defs/version" },
     { "$ref": "#/$defs/lease" },

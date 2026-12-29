@@ -5,8 +5,12 @@ How a [Frontend](../GLOSSARY.md) (a program that runs the factory for a dev) dri
 ## Entry point
 
 ```
-npm run work -- <owner>/<repo> <issue-number> [--fresh] [--events] [--signature <text>]
+node_modules/.bin/tsx --env-file=.env src/main.ts <owner>/<repo> <issue-number> [--fresh] [--events] [--signature <text>]
 ```
+
+Run it with the factory checkout as the working directory. A Frontend never starts a run through `npm run work`: `npm run` writes its own banner to stdout ahead of the `version` line, and `work.sh` updates the factory first.
+
+This entry point never updates the factory. Updating the checkout (`git pull`, then `npm ci` when the lockfile changed) is the Frontend's step, or the dev's, done while no run is live. `npm run work` stays the command for a dev at a terminal, and does that update itself at every start.
 
 - `--events`: stdout carries the protocol (below). Without it, the run prints console lines for a dev and nothing here applies.
 - `--fresh`: rebuild the image from scratch.
@@ -78,7 +82,7 @@ The `result` line is what happened; the exit code matches it. Without a `result`
 | `result` `failed`, no `claim` with `claimed: true` before it               | The run stopped before the claim: a usage error, the Claim Gate refused (a `claim` with `claimed: false` says why), or `gh` or git failed. Nothing changed on the issue.                                   | Shows `reason`.                                                                                                      |
 | `claim` with `claimed: true`, then `result` `failed`                       | The run failed past the claim. The issue may be claimed: a claim edit that failed partway still counts as a claim.                                                                                       | Does the Hand-back and shows `reason`. `kept` is work a rerun continues from; `resetsAt` is when a rerun can succeed. |
 | `message` with `level: "error"`                                            | Something went wrong; a `result` still follows.                                                                                                                                                          | Shows it. Acts on the `result`, not on this.                                                                         |
-| No stdout at all, non-zero exit                                            | The factory never started: `work.sh`'s self-update (`git pull`, `npm ci`) failed, a tool or `.env` is missing, or the code failed to load. Nothing changed on GitHub.                                       | Shows stderr to the dev.                                                                                             |
+| No stdout at all, non-zero exit                                            | The factory never started: a tool or `.env` is missing, or the code failed to load. Nothing changed on GitHub.                                                                                            | Shows stderr to the dev.                                                                                             |
 | A first line that isn't a `version` line                                   | A factory from before v1, or a broken one.                                                                                                                                                               | Rejects it as in [Version check](#version-check).                                                                    |
 | The stream ends without `result`, or a line that isn't a JSON object with a string `type` | The factory died mid-run (killed, out of memory) or has a bug. What it did is unknown.                                                                                                       | Kills the process if it's still running, then checks the issue: an open PR from `agent/issue-<n>` means the run got that far, so it leaves the claim; else, if the issue is claimed, it does the Hand-back. |
 | No stdout line within the current `within`                                 | The factory is hung; what it did is unknown.                                                                                                                                                             | Kills it, then checks the issue as for a stream without `result`.                                                    |
@@ -92,4 +96,4 @@ The factory claims the issue through the Claim Gate. Under `--events` it never d
 - Additive changes keep the major: a new event type, or a new optional field.
 - A Frontend must ignore event types and fields it doesn't recognize.
 - A breaking change bumps the major: a new `result.outcome` value, a new exit code, or renaming, removing or changing the meaning of anything.
-- A Frontend must reject a `protocol` major it doesn't support. The factory's self-update can move it to a new major between two runs.
+- A Frontend must reject a `protocol` major it doesn't support. An update of the checkout can move the factory to a new major between two runs: the Frontend's own update, or a dev's `npm run work` in the same checkout.
