@@ -13,7 +13,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-scenarios=$(echo $(printf '%s\n' *.cfg | LC_ALL=C sort | sed 's/\.cfg$//'))
+scenarios=$(printf '%s\n' *.cfg | LC_ALL=C sort | sed 's/\.cfg$//' | tr -s '[:space:]' ' ')
 for scenario in $scenarios; do
   head -n 1 "$scenario.cfg" | grep -qE '^\\\* expect: (holds|[A-Za-z]+( [A-Za-z]+)* \| .+)$' ||
     { echo "$scenario.cfg must start \"\\* expect: holds\" or \"\\* expect: <rules> | <why>\"" >&2; exit 2; }
@@ -38,9 +38,9 @@ fi
 if command -v sha256sum >/dev/null; then sum=$(sha256sum "$JAR"); else sum=$(shasum -a 256 "$JAR"); fi
 [ "${sum%% *}" = "$TLC_SHA256" ] || { echo "$JAR is not TLC $TLC_VERSION: delete it and rerun" >&2; exit 2; }
 
-sync=$(sed -n 's/^Sync commit: `\([0-9a-f]*\)`.*/\1/p' SKILL.md)
+sync=$(sed -n "s/^Sync commit: \`\([0-9a-f]*\)\`.*/\1/p" SKILL.md)
 root=$(git rev-parse --show-toplevel)
-[ -n "$sync" ] || { echo 'SKILL.md has no line "Sync commit: `<sha>`"' >&2; exit 4; }
+[ -n "$sync" ] || { echo "SKILL.md has no line \"Sync commit: \`<sha>\`\"" >&2; exit 4; }
 git -C "$root" cat-file -e "$sync^{commit}" 2>/dev/null || {
   echo "SKILL.md's sync commit $sync is not in this clone: git fetch --unshallow, or re-sync (SKILL.md, \"When the covered code changed\")" >&2
   exit 4
@@ -59,7 +59,7 @@ for scenario in $scenarios; do
   if [ $# -gt 0 ] && [[ " $* " != *" $scenario "* ]]; then continue; fi
   IFS='|' read -r expected why < <(head -n 1 "$scenario.cfg" | sed 's/^\\\* expect: //')
   why=${why# }
-  rules=$(echo $(sed '1,/^INVARIANTS/d' "$scenario.cfg"))
+  rules=$(sed '1,/^INVARIANTS/d' "$scenario.cfg" | tr -s '[:space:]' ' ')
   for rule in $expected; do
     case " holds $rules " in *" $rule "*) ;; *) echo "ERROR  $scenario: its expect line names $rule, which $scenario.cfg doesn't check"; status=1 ;; esac
   done
