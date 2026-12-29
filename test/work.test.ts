@@ -693,7 +693,7 @@ test("a claim edit that fails after any of it landed is a claim, then a failed r
     const events = s.lines.map((l) => JSON.parse(l)).filter((e) => e.type === "claim" || e.type === "result").map(({ ts, ...e }) => e);
     assert.deepEqual(events, [
       { type: "claim", issue: "7", claimed: true },
-      { type: "result", outcome: "failed", reason: "claiming #7 failed partway: fake gh failed" },
+      { type: "result", outcome: "failed", reason: "claiming #7 failed partway: fake gh failed\nready-for-agent may still be on #7, and then claim comment 101 wins every later tie: delete it before a rerun." },
     ], name);
     assert.deepEqual({ ...result, ts: undefined }, { ...events[1], ts: undefined }, name);
     assert.equal(s.runs.length, 0, name);
@@ -820,6 +820,14 @@ test("a claim edit that failed partway takes ready-for-agent off before the Hand
     "issue edit 7 --repo acme/widget-api --remove-label ready-for-agent",
     "issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent",
   ]);
+});
+
+test("a partial claim that can't take ready-for-agent off says to delete its claim comment before a rerun", async () => {
+  const s = setup({ "composer.json": composerJson });
+  writeFileSync(join(s.fake, "fail-cmd"), "issue edit");
+  let result: ResultEvent | undefined;
+  await logged(async () => (result = await s.work()));
+  assert.match(result?.outcome === "failed" ? result.reason : "", /claim comment 101 wins every later tie: delete it before a rerun\./);
 });
 
 const READY = { event: "labeled", label: { name: "ready-for-agent" } };

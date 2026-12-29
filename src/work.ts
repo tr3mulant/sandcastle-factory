@@ -56,11 +56,14 @@ const COMPLETION_SIGNAL = "<promise>COMPLETE</promise>";
 /** A claim comment on the issue: its comment ID, the run ID in its marker line, and who posted it. */
 type Claim = { id: number; run: string; login: string };
 
+/** Starts a claim comment's marker line; the run ID and ` -->` follow. */
+const CLAIM_MARKER = "<!-- factory-claim ";
+
 /**
  * The issue timeline's --jq, run on each page: one JSON line per ready-for-agent label (`{}`) and
  * per claim comment (a Claim), in order, so the output stays small.
  */
-const CLAIMS = '.[] | if .event == "labeled" and .label.name == "ready-for-agent" then {} elif .event == "commented" then (.body // "" | split("\\n")[] | capture("^<!-- factory-claim (?<run>[0-9a-f-]+) -->$")) as {$run} | {id, run: $run, login: .user.login} else empty end | tojson';
+const CLAIMS = `.[] | if .event == "labeled" and .label.name == "ready-for-agent" then {} elif .event == "commented" then (.body // "" | split("\\n")[] | capture("^${CLAIM_MARKER}(?<run>[0-9a-f-]+) -->$")) as {$run} | {id, run: $run, login: .user.login} else empty end | tojson`;
 
 /**
  * True when every commit on `branch` is in the PR's head, so deleting the branch loses nothing.
@@ -360,7 +363,7 @@ export async function work(args: readonly string[], env: Record<string, string |
   // refuses with no Hand-back, which could strip a live winner's claim.
   const run = randomUUID();
   try {
-    gh(ghEnv, ["issue", "comment", issue, "--repo", repo, "--body-file", "-"], `${plan.target.signature}\n\n<!-- factory-claim ${run} -->\nClaimed by a factory run.`);
+    gh(ghEnv, ["issue", "comment", issue, "--repo", repo, "--body-file", "-"], `${plan.target.signature}\n\n${CLAIM_MARKER}${run} -->\nClaimed by a factory run.`);
   } catch (error) {
     refuse(ghReason(error));
   }
@@ -396,8 +399,10 @@ export async function work(args: readonly string[], env: Record<string, string |
   const cleanUp = (what: string, args: string[]) => {
     try {
       gh(ghEnv, args);
+      return true;
     } catch (error) {
       emit({ type: "message", level: "warning", text: `can't ${what}: ${ghReason(error)}` });
+      return false;
     }
   };
   if (winner?.run !== run) {
@@ -419,8 +424,9 @@ export async function work(args: readonly string[], env: Record<string, string |
   if (partialClaim) {
     // The edit may have left ready-for-agent on, and then the Hand-back's re-add makes no label event
     // to outdate this run's claim comment: the next run would lose the tie to it.
-    cleanUp(`remove ready-for-agent from #${issue}`, ["issue", "edit", issue, "--repo", repo, "--remove-label", "ready-for-agent"]);
-    return failedAfterClaim({ kind: "other", agent: false, reason: `claiming #${issue} failed partway: ${partialClaim}`, dirty: false }, {}, { partialClaim: true });
+    // If the removal fails, the reason has to say so: the dev line and the Hand-back comment would call for a rerun that can't win.
+    const stale = cleanUp(`remove ready-for-agent from #${issue}`, ["issue", "edit", issue, "--repo", repo, "--remove-label", "ready-for-agent"]) ? "" : `\nready-for-agent may still be on #${issue}, and then claim comment ${ours.id} wins every later tie: delete it before a rerun.`;
+    return failedAfterClaim({ kind: "other", agent: false, reason: `claiming #${issue} failed partway: ${partialClaim}${stale}`, dirty: false }, {}, { partialClaim: true });
   }
 
   // Set once the sandbox is closed: Sandcastle kept its worktree for uncommitted changes.

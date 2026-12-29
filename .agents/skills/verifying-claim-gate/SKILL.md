@@ -98,7 +98,13 @@ These steps are behaviors of `concurrent-*` too, so both rules stay in those exp
 
 **Accepted limit (`tiebreak-gh-fails`, `NoStuckClaim` and `BackInAQueue`).** When the claim comment or its read-back fails, the run refuses with no Hand-back and the issue stays claimed with nothing running (#83's Decision, step 5: a Hand-back there could strip a live winner's claim). The same holds when the read-back doesn't show the run's own comment. `TiebreakCanFail` is TRUE only there and in `concurrent-*`, so the other scenarios still show the rules hold when only the claim edit fails.
 
-Seen on live GitHub (#104, gh 2.108.0): adding a label the issue already has makes no `labeled` event; removing a label the issue lacks succeeds; `DELETE issues/<n>/assignees` removes one login and succeeds when it isn't assigned.
+Two cleanup calls that only warn when they fail are inside this limit too (#107):
+- A partial claim that wins the tie can't take `ready-for-agent` off. The Hand-back's re-add makes no label event, so the run's dead claim comment wins every later tie. The run's reason says so and tells the dev to delete that comment before a rerun.
+- A loser under another login can't unassign itself. If the winner then hands back, the loser's login stays assigned and the Claim Gate refuses the issue. The warning names the login.
+
+**The model can't see the timeline's order within one second (#106).** `claims` is in exact order. On live GitHub a claim comment is listed before a `labeled` event of the same second, even when the label landed first, so `readClaims()` can take a live claim for an outdated one: the run unassigns itself and refuses. No scenario covers it. A fix needs a step where a claim comment lands before a same-second label.
+
+Seen on live GitHub (#104, gh 2.108.0): adding a label the issue already has makes no `labeled` event; removing a label the issue lacks succeeds; `DELETE issues/<n>/assignees` removes one login and succeeds when it isn't assigned. Seen on #105: a label then a comment in one second are listed comment first (2 of 2 pairs); in different seconds, in true order.
 
 ## Scope
 
