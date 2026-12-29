@@ -41,7 +41,7 @@ Everything one run needs, worked out up front from the command line, the Overrid
 _Avoid_: run config, job spec
 
 **Claim Gate**:
-The check on the host, before the image build, that lets an agent take an issue only if a human marked it `ready-for-agent` and nobody is assigned; passing it claims the issue.
+The check on the host, before the image build, that lets an agent take an issue only if a human marked it `ready-for-agent` and nobody is assigned; passing it claims the issue. When two runs pass it at once, a claim comment from each breaks the tie: the lowest comment ID since the issue last got `ready-for-agent` wins, and the other run's claim is refused, with no Hand-back.
 _Avoid_: approval check, lock
 
 **Hand-back**:
