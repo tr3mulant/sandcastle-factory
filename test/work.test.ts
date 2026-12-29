@@ -48,7 +48,7 @@ t=$FAKE_DIR/timeline
 case "$1 $2" in
   "issue view")
     if [ -n "$jq" ]; then { cat "$FAKE_DIR/gate" 2>/dev/null || echo '{"labels":[{"name":"ready-for-agent"}],"assignees":[]}'; } | jq -r "$jq"; exit; fi
-    cat "$FAKE_DIR/issue" 2>/dev/null || echo '{"labels":[{"name":"agent:working"}]}'; exit 0;;
+    cat "$FAKE_DIR/issue" 2>/dev/null || echo '{"labels":[{"name":"agent:working"}],"assignees":[{"login":"'"\${FAKE_GH_LOGIN:-me}"'"}]}'; exit 0;;
   "issue comment")
     body=$(cat)
     case "$body" in
@@ -59,7 +59,7 @@ case "$1 $2" in
     esac; exit 0;;
   "api user") echo "\${FAKE_GH_LOGIN:-me}"; exit 0;;
   "api repos/"*/timeline) for n in $(ls "$t" 2>/dev/null | grep -v next | sort -n); do cat "$t/$n"; done | jq -rs "$jq"; exit;;
-  "api -X") rm "$t/\${4##*/}"; exit;;
+  "api -X") case "$4" in */comments/*) rm "$t/\${4##*/}";; esac; exit;;
   "issue edit"|"label create") exit 0;;
 esac
 prev=; for a; do if [ "$prev" = --head ]; then head=$a; fi; prev=$a; done
@@ -775,7 +775,8 @@ test("of two runs under different logins that both pass the Claim Gate, the seco
   assert.ok(r.second.out.log.includes("#7 not claimed: another run claimed #7 first (claim comment 101 by me)"), r.second.out.log.join("\n"));
   assert.equal(r.second.built, false);
   assert.equal(r.second.ran, false);
-  assert.deepEqual(r.second.ghCalls.filter((c) => c.startsWith("issue edit")), [CLAIM_EDIT, "issue edit 7 --repo acme/widget-api --remove-assignee @me"]);
+  assert.deepEqual(r.second.ghCalls.filter((c) => c.startsWith("issue edit")), [CLAIM_EDIT]);
+  assert.ok(r.second.ghCalls.includes("api -X DELETE repos/acme/widget-api/issues/7/assignees -f assignees[]=other"), r.second.ghCalls.join("\n"));
   assert.ok(r.second.ghCalls.includes("api -X DELETE repos/acme/widget-api/issues/comments/102"), r.second.ghCalls.join("\n"));
   assert.deepEqual(r.timeline, ["101"]);
 });
@@ -790,7 +791,7 @@ test("--events: a run whose claim comment came after a rival's is an ordinary re
   const claims = s.lines.map((l) => JSON.parse(l)).filter((e) => e.type === "claim").map(({ ts, ...e }) => e);
   assert.deepEqual(claims, [{ type: "claim", issue: "7", claimed: false, reason: "another run claimed #7 first (claim comment 50 by rival)" }]);
   const ghCalls = s.faked("gh-calls").trim().split("\n");
-  assert.ok(ghCalls.includes("issue edit 7 --repo acme/widget-api --remove-assignee @me"), ghCalls.join("\n"));
+  assert.ok(ghCalls.includes("api -X DELETE repos/acme/widget-api/issues/7/assignees -f assignees[]=me"), ghCalls.join("\n"));
   assert.ok(ghCalls.includes("api -X DELETE repos/acme/widget-api/issues/comments/101"), ghCalls.join("\n"));
   assert.equal(s.runs.length, 0);
   assert.ok(!existsSync(join(s.fake, "calls")));
@@ -819,6 +820,44 @@ test("a claim edit that failed partway takes ready-for-agent off before the Hand
     "issue edit 7 --repo acme/widget-api --remove-label ready-for-agent",
     "issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent",
   ]);
+});
+
+const READY = { event: "labeled", label: { name: "ready-for-agent" } };
+
+test("a run whose issue was handed back while it claimed it unassigns itself, deletes its claim comment and is refused", async () => {
+  const s = setup({ "composer.json": composerJson });
+  // Another run's Hand-back put ready-for-agent back after this run's claim comment (101).
+  timeline(s.fake, READY, 150);
+  const r = await refused(undefined, s);
+  assert.equal(r.stop, "claim refused");
+  assert.ok(r.out.log.includes("#7 not claimed: #7 was handed back while this run was claiming it"), r.out.log.join("\n"));
+  assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue edit") || c.startsWith("api -X")), [
+    CLAIM_EDIT,
+    "api -X DELETE repos/acme/widget-api/issues/7/assignees -f assignees[]=me",
+    "api -X DELETE repos/acme/widget-api/issues/comments/101",
+  ]);
+  assert.equal(r.built, false);
+});
+
+test("a run whose issue was handed back and claimed again under its own login leaves the assignee alone", async () => {
+  const s = setup({ "composer.json": composerJson });
+  timeline(s.fake, READY, 150);
+  timeline(s.fake, claimComment(160, "me"), 160);
+  const r = await refused(undefined, s);
+  assert.ok(r.out.log.includes("#7 not claimed: another run claimed #7 first (claim comment 160 by me)"), r.out.log.join("\n"));
+  assert.deepEqual(r.ghCalls.filter((c) => c.startsWith("issue edit") || c.startsWith("api -X")), [CLAIM_EDIT, "api -X DELETE repos/acme/widget-api/issues/comments/101"]);
+});
+
+test("a run that wins the tie on an issue a Hand-back partly undid makes its claim edit again before it builds", async () => {
+  const s = setup({ "composer.json": composerJson });
+  writeFileSync(join(s.fake, "issue"), JSON.stringify({ labels: [], assignees: [] }));
+  let ghAtRun: string[] = [];
+  s.box.create = () => {
+    ghAtRun = s.faked("gh-calls").trim().split("\n");
+  };
+  const out = await logged(() => s.work());
+  assert.deepEqual(ghAtRun.filter((c) => c.startsWith("issue edit")), [CLAIM_EDIT, CLAIM_EDIT]);
+  assert.ok(out.log.includes("claimed #7"), out.log.join("\n"));
 });
 
 test("a claim comment from before the issue last got ready-for-agent doesn't count", async () => {
@@ -1170,6 +1209,7 @@ test("the Claim Gate and the claim run on the host before the image build, then 
     "issue edit 7 --repo acme/widget-api --add-assignee @me --add-label agent:working --remove-label ready-for-agent",
     "issue comment 7 --repo acme/widget-api --body-file -",
     "api repos/acme/widget-api/issues/7/timeline --paginate --jq " + ghAtRun.find((c) => c.startsWith("api repos/"))!.split(" --jq ")[1],
+    "issue view 7 --repo acme/widget-api --json labels,assignees",
   ]);
   assert.ok(JSON.parse(s.faked("timeline/101")).body.startsWith(`${DEFAULT_SIGNATURE}\n\n<!-- factory-claim `));
   const lines = out.log.filter((l) => !l.startsWith("detected") && !l.startsWith("using"));

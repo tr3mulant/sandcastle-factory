@@ -344,9 +344,10 @@ export async function work(args: readonly string[], env: Record<string, string |
   } catch (error) {
     refuse(ghReason(error));
   }
+  const claimEdit = () => gh(ghEnv, ["issue", "edit", issue, "--repo", repo, "--add-assignee", "@me", "--add-label", "agent:working", "--remove-label", "ready-for-agent"]);
   let partialClaim: string | undefined;
   try {
-    gh(ghEnv, ["issue", "edit", issue, "--repo", repo, "--add-assignee", "@me", "--add-label", "agent:working", "--remove-label", "ready-for-agent"]);
+    claimEdit();
   } catch (error) {
     // gh may have applied some or all of the edit before failing (a timeout, or one of its API calls).
     // Refuse only if none of it landed; else it's a failure past the claim, and the Hand-back undoes it
@@ -363,17 +364,25 @@ export async function work(args: readonly string[], env: Record<string, string |
   } catch (error) {
     refuse(ghReason(error));
   }
+  // This run's claim comment, and the winner: undefined when the issue got ready-for-agent again
+  // after our comment (a Hand-back while this run claimed it) and no run has claimed it since.
   const readClaims = () => {
-    let claims: Claim[] = [];
+    let live: Claim[] = [];
+    let ours: Claim | undefined;
     for (const line of gh(ghEnv, ["api", `repos/${repo}/issues/${issue}/timeline`, "--paginate", "--jq", CLAIMS]).split("\n").filter(Boolean)) {
       const event = JSON.parse(line) as Claim | { id?: undefined };
-      claims = event.id === undefined ? [] : [...claims, event];
+      if (event.id === undefined) {
+        live = [];
+        continue;
+      }
+      live.push(event);
+      if (event.run === run) ours = event;
     }
     // The timeline may lag behind the comment.
-    if (!claims.some((c) => c.run === run)) throw new Error("this run's claim comment isn't in the issue's timeline");
-    return claims;
+    if (!ours) throw new Error("this run's claim comment isn't in the issue's timeline");
+    return { ours, winner: live.length ? live.reduce((a, b) => (b.id < a.id ? b : a)) : undefined };
   };
-  let claims: Claim[];
+  let claims: ReturnType<typeof readClaims>;
   try {
     claims = readClaims();
   } catch {
@@ -383,8 +392,7 @@ export async function work(args: readonly string[], env: Record<string, string |
       refuse(`can't read back the claim comments on #${issue}: ${ghReason(error)}`);
     }
   }
-  const winner = claims.reduce((a, b) => (b.id < a.id ? b : a));
-  const ours = claims.find((c) => c.run === run)!;
+  const { ours, winner } = claims;
   const cleanUp = (what: string, args: string[]) => {
     try {
       gh(ghEnv, args);
@@ -392,11 +400,20 @@ export async function work(args: readonly string[], env: Record<string, string |
       emit({ type: "message", level: "warning", text: `can't ${what}: ${ghReason(error)}` });
     }
   };
-  if (winner.run !== run) {
-    // The same login is the winner's assignee too.
-    if (ours.login !== winner.login) cleanUp(`unassign ${ours.login} from #${issue}`, ["issue", "edit", issue, "--repo", repo, "--remove-assignee", "@me"]);
+  if (winner?.run !== run) {
+    // The same login is the winner's assignee too. One call that names the login: gh issue edit
+    // writes back the whole assignee list it read, which could undo a Hand-back's unassign.
+    if (winner?.login !== ours.login) cleanUp(`unassign ${ours.login} from #${issue}`, ["api", "-X", "DELETE", `repos/${repo}/issues/${issue}/assignees`, "-f", `assignees[]=${ours.login}`]);
     cleanUp(`delete claim comment ${ours.id}`, ["api", "-X", "DELETE", `repos/${repo}/issues/comments/${ours.id}`]);
-    refuse(`another run claimed #${issue} first (claim comment ${winner.id} by ${winner.login})`);
+    refuse(winner ? `another run claimed #${issue} first (claim comment ${winner.id} by ${winner.login})` : `#${issue} was handed back while this run was claiming it`);
+  }
+  if (!partialClaim && !claimIntact(ours.login)) {
+    // A Hand-back that landed during the claim edit undid part of it.
+    try {
+      claimEdit();
+    } catch (error) {
+      partialClaim = ghReason(error);
+    }
   }
   emit({ type: "claim", issue, claimed: true });
   if (partialClaim) {
@@ -444,6 +461,17 @@ export async function work(args: readonly string[], env: Record<string, string |
       if (assignees.some((a) => a.login === me)) return true;
       const has = (name: string) => labels.some((l) => l.name === name);
       return assignees.length === 0 && (has("agent:working") || !has("ready-for-agent"));
+    } catch {
+      return true;
+    }
+  }
+
+  /** After winning the tie: whether the claim edit's three changes are all on the issue. Unknown if the read fails, so it counts as intact. */
+  function claimIntact(login: string) {
+    try {
+      const { labels, assignees } = JSON.parse(gh(ghEnv, ["issue", "view", issue, "--repo", repo, "--json", "labels,assignees"])) as { labels: { name: string }[]; assignees: { login: string }[] };
+      const has = (name: string) => labels.some((l) => l.name === name);
+      return assignees.some((a) => a.login === login) && has("agent:working") && !has("ready-for-agent");
     } catch {
       return true;
     }
