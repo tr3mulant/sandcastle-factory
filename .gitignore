@@ -9,3 +9,6 @@ node_modules/
 !/.agents/
 /.agents/*
 !/.agents/skills/
+!/.prettierignore
+!/.oxlintrc.json
+!/.git-blame-ignore-revs
