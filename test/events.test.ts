@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { jsonLine, PROTOCOL, render, resultEvent, type RunEvent } from "../src/events.ts";
@@ -65,6 +65,14 @@ test("main with --events prints only JSON lines on stdout, version and a lease f
   assert.equal(result.outcome, "failed");
   assert.match(result.reason, /^usage:/);
   assert.equal(run.status, 1);
+});
+
+test("the Frontend Protocol's entry point, tsx with an env file, has the version line as its first stdout line", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "main-"));
+  writeFileSync(join(cwd, "factory-env"), "UNUSED=1\n");
+  const path = (file: string) => new URL(file, import.meta.url).pathname;
+  const run = spawnSync(path("../node_modules/.bin/tsx"), ["--env-file=factory-env", path("../src/main.ts"), "--events"], { encoding: "utf8", env: { PATH: process.env.PATH }, cwd });
+  assert.equal(JSON.parse(run.stdout.split("\n")[0]).type, "version", run.stdout + run.stderr);
 });
 
 test("main with --events starts its factory log with the version line and ends it with the result", () => {
