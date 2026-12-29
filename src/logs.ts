@@ -6,7 +6,10 @@ const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** `now` in UTC to the second, safe in a file name and sorting by time: 2026-12-20T143005Z. */
 export function stamp(now: Date) {
-  return now.toISOString().replace(/\.\d+Z$/, "Z").replaceAll(":", "");
+  return now
+    .toISOString()
+    .replace(/\.\d+Z$/, "Z")
+    .replaceAll(":", "");
 }
 
 /** A model ID or image name as part of a file name: `/` and `:` become `-`. */
@@ -18,13 +21,41 @@ export function factoryLog(logs: string, now: Date) {
 }
 
 /** One agent run's log: <logs>/agents/<owner>/<repo>/<stamp>-<issue>-<agent>-<model>.log. */
-export function agentLog(logs: string, { repo, issue, agent, model }: { repo: string; issue: string; agent: string; model: string }, now: Date) {
-  return join(logs, "agents", repo, `${stamp(now)}-${issue}-${agent}-${safe(model)}.log`);
+export function agentLog(
+  logs: string,
+  {
+    repo,
+    issue,
+    agent,
+    model,
+  }: { repo: string; issue: string; agent: string; model: string },
+  now: Date,
+) {
+  return join(
+    logs,
+    "agents",
+    repo,
+    `${stamp(now)}-${issue}-${agent}-${safe(model)}.log`,
+  );
 }
 
 /** One image build's or pull's log: <logs>/builds/<owner>/<repo>/<stamp>-<issue>-<action>-<image>.log. */
-export function buildLog(logs: string, { repo, issue, action, image }: { repo: string; issue: string; action: "build" | "pull"; image: string }, now: Date) {
-  return join(logs, "builds", repo, `${stamp(now)}-${issue}-${action}-${safe(image)}.log`);
+export function buildLog(
+  logs: string,
+  {
+    repo,
+    issue,
+    action,
+    image,
+  }: { repo: string; issue: string; action: "build" | "pull"; image: string },
+  now: Date,
+) {
+  return join(
+    logs,
+    "builds",
+    repo,
+    `${stamp(now)}-${issue}-${action}-${safe(image)}.log`,
+  );
 }
 
 /**
@@ -37,6 +68,13 @@ export function pruneLogs(logs: string, now: Date) {
   for (const entry of readdirSync(logs, { withFileTypes: true })) {
     const path = join(logs, entry.name);
     if (entry.isDirectory()) pruneLogs(path, now);
-    else if (entry.isFile() && entry.name.endsWith(".log") && now.getTime() - (lstatSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > KEEP_MS) rmSync(path, { force: true });
+    else if (
+      entry.isFile() &&
+      entry.name.endsWith(".log") &&
+      now.getTime() -
+        (lstatSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) >
+        KEEP_MS
+    )
+      rmSync(path, { force: true });
   }
 }

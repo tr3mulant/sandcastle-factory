@@ -10,6 +10,12 @@ const logs = resolve(".logs");
 logTo(logs);
 if (events) jsonEvents();
 
-const result = await resultOf(work(args.filter((a) => a !== "--events"), process.env, { createSandbox, events, logs }));
+const result = await resultOf(
+  work(
+    args.filter((a) => a !== "--events"),
+    process.env,
+    { createSandbox, events, logs },
+  ),
+);
 emit(result);
 process.exitCode = exitCode(result);

@@ -26,8 +26,15 @@
       "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
     },
     "action": { "enum": ["build", "pull"] },
-    "commits": { "description": "Commits on the branch.", "type": "integer", "minimum": 0 },
-    "log": { "description": "Host path of Sandcastle's log for the run.", "type": "string" },
+    "commits": {
+      "description": "Commits on the branch.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "log": {
+      "description": "Host path of Sandcastle's log for the run.",
+      "type": "string"
+    },
     "version": {
       "description": "Always the first line, before any work. A Frontend rejects a `protocol` major it doesn't support.",
       "type": "object",
@@ -35,7 +42,10 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "version" },
-        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
         "protocol": { "const": 1 }
       }
     },
@@ -46,7 +56,10 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "lease" },
-        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
         "within": { "description": "Seconds.", "type": "integer", "minimum": 1 }
       }
     },
@@ -57,7 +70,10 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "message" },
-        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
         "level": { "enum": ["info", "warning", "error"] },
         "text": { "type": "string" }
       }
@@ -69,7 +85,10 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "build" },
-        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
         "action": { "$ref": "#/$defs/action" },
         "image": { "type": "string" },
         "phase": { "enum": ["start", "retry", "done"] }
@@ -78,17 +97,39 @@
     "buildFailed": {
       "description": "An image build or pull failed twice. A `failed` result follows.",
       "type": "object",
-      "required": ["type", "ts", "action", "image", "phase", "output", "log", "hints"],
+      "required": [
+        "type",
+        "ts",
+        "action",
+        "image",
+        "phase",
+        "output",
+        "log",
+        "hints"
+      ],
       "additionalProperties": false,
       "properties": {
         "type": { "const": "build" },
-        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
         "action": { "$ref": "#/$defs/action" },
         "image": { "type": "string" },
         "phase": { "const": "failed" },
-        "output": { "description": "The end of the build's output, and why the command couldn't run if it couldn't.", "type": "string" },
-        "log": { "description": "Host path of the full build output.", "type": "string" },
-        "hints": { "description": "What the dev can do next.", "type": "array", "items": { "type": "string" } }
+        "output": {
+          "description": "The end of the build's output, and why the command couldn't run if it couldn't.",
+          "type": "string"
+        },
+        "log": {
+          "description": "Host path of the full build output.",
+          "type": "string"
+        },
+        "hints": {
+          "description": "What the dev can do next.",
+          "type": "array",
+          "items": { "type": "string" }
+        }
       }
     },
     "claimed": {
@@ -98,7 +139,10 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "claim" },
-        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
         "issue": { "type": "string" },
         "claimed": { "const": true }
       }
@@ -110,7 +154,10 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "claim" },
-        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
         "issue": { "type": "string" },
         "claimed": { "const": false },
         "reason": { "type": "string" }
@@ -123,8 +170,15 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "step" },
-        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
-        "name": { "description": "`sandbox`, `install`, `agent` or `close`. A later release may add a Step: a Frontend shows a name it doesn't know as plain text.", "type": "string", "examples": ["sandbox", "install", "agent", "close"] }
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
+        "name": {
+          "description": "`sandbox`, `install`, `agent` or `close`. A later release may add a Step: a Frontend shows a name it doesn't know as plain text.",
+          "type": "string",
+          "examples": ["sandbox", "install", "agent", "close"]
+        }
       }
     },
     "install": {
@@ -134,7 +188,10 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "install" },
-        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
         "ok": { "type": "boolean" }
       }
     },
@@ -145,7 +202,10 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "text" },
-        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
         "text": { "type": "string" }
       }
     },
@@ -156,7 +216,10 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "toolCall" },
-        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
         "name": { "type": "string" },
         "args": { "type": "string" }
       }
@@ -168,7 +231,10 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "result" },
-        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
         "outcome": { "const": "pr_opened" },
         "branch": { "type": "string" },
         "commits": { "$ref": "#/$defs/commits" },
@@ -183,7 +249,10 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "result" },
-        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
         "outcome": { "const": "blocked" },
         "branch": { "type": "string" },
         "commits": { "$ref": "#/$defs/commits" },
@@ -197,13 +266,25 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "result" },
-        "ts": { "description": "When the factory emitted the line.", "$ref": "#/$defs/utc" },
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
         "outcome": { "const": "failed" },
         "reason": { "type": "string" },
         "log": { "$ref": "#/$defs/log" },
-        "resets": { "description": "When Claude's usage limit resets, as Claude says it. Set only past the claim.", "type": "string" },
-        "resetsAt": { "description": "`resets` as ISO 8601 UTC, when it converts.", "$ref": "#/$defs/utc" },
-        "kept": { "description": "The unpushed commits and uncommitted changes the run left, as one line.", "type": "string" }
+        "resets": {
+          "description": "When Claude's usage limit resets, as Claude says it. Set only past the claim.",
+          "type": "string"
+        },
+        "resetsAt": {
+          "description": "`resets` as ISO 8601 UTC, when it converts.",
+          "$ref": "#/$defs/utc"
+        },
+        "kept": {
+          "description": "The unpushed commits and uncommitted changes the run left, as one line.",
+          "type": "string"
+        }
       }
     }
   }

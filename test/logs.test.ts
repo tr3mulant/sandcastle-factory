@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentLog, buildLog, factoryLog, pruneLogs } from "../src/logs.ts";
@@ -9,35 +16,84 @@ const now = new Date("2026-12-20T14:30:05.123Z");
 
 test("the factory log is one file per UTC day", () => {
   assert.equal(factoryLog("/f/.logs", now), "/f/.logs/factory/2026-12-20.log");
-  assert.equal(factoryLog("/f/.logs", new Date("2026-12-20T23:59:59-05:00")), "/f/.logs/factory/2026-12-21.log");
+  assert.equal(
+    factoryLog("/f/.logs", new Date("2026-12-20T23:59:59-05:00")),
+    "/f/.logs/factory/2026-12-21.log",
+  );
 });
 
 test("an agent log is named for the repo, the UTC second, the issue, the agent and the full model ID, / and : made -", () => {
   assert.equal(
-    agentLog("/f/.logs", { repo: "acme/widget-api", issue: "42", agent: "claude-code", model: "claude-opus-5-5" }, now),
+    agentLog(
+      "/f/.logs",
+      {
+        repo: "acme/widget-api",
+        issue: "42",
+        agent: "claude-code",
+        model: "claude-opus-5-5",
+      },
+      now,
+    ),
     "/f/.logs/agents/acme/widget-api/2026-12-20T143005Z-42-claude-code-claude-opus-5-5.log",
   );
   assert.equal(
-    agentLog("/f/.logs", { repo: "acme/widget-api", issue: "42", agent: "pi", model: "anthropic/claude:opus" }, now),
+    agentLog(
+      "/f/.logs",
+      {
+        repo: "acme/widget-api",
+        issue: "42",
+        agent: "pi",
+        model: "anthropic/claude:opus",
+      },
+      now,
+    ),
     "/f/.logs/agents/acme/widget-api/2026-12-20T143005Z-42-pi-anthropic-claude-opus.log",
   );
 });
 
 test("a build or pull log is named for the repo, the UTC second, the issue, the action and the image, / and : made -", () => {
   assert.equal(
-    buildLog("/f/.logs", { repo: "acme/widget-api", issue: "42", action: "build", image: "sandcastle:acme__widget-api" }, now),
+    buildLog(
+      "/f/.logs",
+      {
+        repo: "acme/widget-api",
+        issue: "42",
+        action: "build",
+        image: "sandcastle:acme__widget-api",
+      },
+      now,
+    ),
     "/f/.logs/builds/acme/widget-api/2026-12-20T143005Z-42-build-sandcastle-acme__widget-api.log",
   );
   assert.equal(
-    buildLog("/f/.logs", { repo: "acme/widget-api", issue: "42", action: "pull", image: "mcr.microsoft.com/devcontainers/base:trixie" }, now),
+    buildLog(
+      "/f/.logs",
+      {
+        repo: "acme/widget-api",
+        issue: "42",
+        action: "pull",
+        image: "mcr.microsoft.com/devcontainers/base:trixie",
+      },
+      now,
+    ),
     "/f/.logs/builds/acme/widget-api/2026-12-20T143005Z-42-pull-mcr.microsoft.com-devcontainers-base-trixie.log",
   );
 });
 
 test("two runs of one issue at different times get separate agent and build logs", () => {
   const later = new Date(now.getTime() + 1000);
-  const agent = { repo: "acme/widget-api", issue: "42", agent: "claude-code", model: "claude-opus-5-5" };
-  const build = { repo: "acme/widget-api", issue: "42", action: "build", image: "sandcastle:acme__widget-api" } as const;
+  const agent = {
+    repo: "acme/widget-api",
+    issue: "42",
+    agent: "claude-code",
+    model: "claude-opus-5-5",
+  };
+  const build = {
+    repo: "acme/widget-api",
+    issue: "42",
+    action: "build",
+    image: "sandcastle:acme__widget-api",
+  } as const;
   assert.notEqual(agentLog("/l", agent, now), agentLog("/l", agent, later));
   assert.notEqual(buildLog("/l", build, now), buildLog("/l", build, later));
 });

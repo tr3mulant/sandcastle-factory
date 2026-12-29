@@ -33,6 +33,7 @@ The factory picks the Target Repo's Base Image (its toolchain), first match wins
    - **Node** (`package.json`): `node:<major>-trixie-slim`, 22, 24 or 26, from `.nvmrc`, `.node-version` or `engines.node` (the newest when none says). The lockfile picks npm, pnpm, Yarn or Bun and its frozen install; no lockfile, no install.
 
    A repo with several Stacks gets one image: the first in PHP > Python > Go > Node gives the `FROM`, and the others are copied in from their official images (`COPY --from`). Every Detection image also gets a fixed set of common system libraries (compilers, `-dev` packages for ssl, zip, icu, xml, images, databases and so on). The values go into the Dockerfile as text, so a lockfile bump with the same versions reuses Docker's cache.
+
 4. Otherwise the run stops and prints the Override path to create.
 
 Write an Override when Detection gets it wrong or can't help: an unsupported language version, an extension the repo uses but doesn't declare, a stack Detection doesn't cover yet. (A missing system package alone just needs the Package List below.) An Override replaces Detection completely, so it carries the whole toolchain. For example:

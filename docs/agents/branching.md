@@ -14,10 +14,10 @@ Name every branch `<type>/<slug>`, or `<type>/<issue>-<slug>` when the work has 
 
 The slug is 2–5 lowercase, hyphenated words summarizing the work or the issue title. Choosing the words is judgment; the issue number is the stable key.
 
-| Work                              | Branch                      |
-| --------------------------------- | --------------------------- |
-| Issue #14, "Add per-repo config"  | `feat/14-per-repo-config`   |
-| A bug with no issue               | `fix/retry-on-timeout`      |
+| Work                             | Branch                    |
+| -------------------------------- | ------------------------- |
+| Issue #14, "Add per-repo config" | `feat/14-per-repo-config` |
+| A bug with no issue              | `fix/retry-on-timeout`    |
 
 ## Worktrees
 

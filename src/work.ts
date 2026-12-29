@@ -1,13 +1,39 @@
-import { claudeCode, type CreateSandboxOptions, type Sandbox, type SandboxRunResult } from "@ai-hero/sandcastle";
+import {
+  claudeCode,
+  type CreateSandboxOptions,
+  type Sandbox,
+  type SandboxRunResult,
+} from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FACTORY_CONTEXT } from "./dockerfile.ts";
-import { emit, lease, LIMITS, type Limit, logContext, plural, resultEvent, type ResultEvent, step } from "./events.ts";
+import {
+  emit,
+  lease,
+  LIMITS,
+  type Limit,
+  logContext,
+  plural,
+  resultEvent,
+  type ResultEvent,
+  step,
+} from "./events.ts";
 import { agentLog, buildLog, pruneLogs } from "./logs.ts";
 import { resetsAt, runFailure, type RunFailure } from "./run-failure.ts";
 import { installScript, mergePackageList, planRun } from "./run-plan.ts";
@@ -39,8 +65,10 @@ export type Deps = {
  * it from the environment, so it never lands in the clone's .git/config or remote URL.
  */
 export const CREDENTIALS = [
-  "-c", "credential.helper=",
-  "-c", 'credential.helper=!f() { echo username=x-access-token; echo "password=$FACTORY_GH_TOKEN"; }; f',
+  "-c",
+  "credential.helper=",
+  "-c",
+  'credential.helper=!f() { echo username=x-access-token; echo "password=$FACTORY_GH_TOKEN"; }; f',
 ];
 
 /** The most of one Target Repo file Detection reads. */
@@ -49,7 +77,9 @@ const MAX_FILE = 64 * 1024 * 1024;
 /** The exact model ID the agent runs, as it goes to the provider and into the agent log's name. */
 const MODEL = "claude-opus-5-5";
 
-const PROMPT = fileURLToPath(new URL("../prompts/work-issue.md", import.meta.url));
+const PROMPT = fileURLToPath(
+  new URL("../prompts/work-issue.md", import.meta.url),
+);
 /** What the prompt tells the agent to print when it's done; it ends Sandcastle's loop. */
 const COMPLETION_SIGNAL = "<promise>COMPLETE</promise>";
 
@@ -71,7 +101,11 @@ const CLAIMS = `.[] | if .event == "labeled" and .label.name == "ready-for-agent
  */
 function onPr(clone: string, branch: string, headRefOid: string): boolean {
   try {
-    execFileSync("git", ["-C", clone, "merge-base", "--is-ancestor", branch, headRefOid], { stdio: "pipe", timeout: lease(LIMITS.local) });
+    execFileSync(
+      "git",
+      ["-C", clone, "merge-base", "--is-ancestor", branch, headRefOid],
+      { stdio: "pipe", timeout: lease(LIMITS.local) },
+    );
     return true;
   } catch {
     return false;
@@ -85,16 +119,36 @@ const MAX_LIMIT = 86_400;
  * The limit `name` sets in whole seconds, keeping `fallback`'s slack for its lease. Unset or empty keeps `fallback`.
  * Anything else, or more than a day, stops the run, so `30m` fails loudly instead of being misread.
  */
-function envLimit(env: Record<string, string | undefined>, name: string, fallback: Limit): Limit {
+function envLimit(
+  env: Record<string, string | undefined>,
+  name: string,
+  fallback: Limit,
+): Limit {
   const value = env[name];
   if (!value) return fallback;
-  if (!/^\d+$/.test(value) || Number(value) === 0 || Number(value) > MAX_LIMIT) throw new StopError(`${name} must be a whole number of seconds from 1 to ${MAX_LIMIT}, got ${JSON.stringify(value)}`);
-  return { timeout: Number(value), within: Number(value) + fallback.within - fallback.timeout };
+  if (!/^\d+$/.test(value) || Number(value) === 0 || Number(value) > MAX_LIMIT)
+    throw new StopError(
+      `${name} must be a whole number of seconds from 1 to ${MAX_LIMIT}, got ${JSON.stringify(value)}`,
+    );
+  return {
+    timeout: Number(value),
+    within: Number(value) + fallback.within - fallback.timeout,
+  };
 }
 
 /** Runs gh and returns its stdout; throws with gh's stderr in the message. */
-function gh(env: Record<string, string | undefined>, args: string[], input?: string) {
-  return execFileSync("gh", args, { encoding: "utf8", stdio: "pipe", env, input, timeout: lease(LIMITS.gh) });
+function gh(
+  env: Record<string, string | undefined>,
+  args: string[],
+  input?: string,
+) {
+  return execFileSync("gh", args, {
+    encoding: "utf8",
+    stdio: "pipe",
+    env,
+    input,
+    timeout: lease(LIMITS.gh),
+  });
 }
 
 /** gh's error for a person: its stderr, else the error's message. */
@@ -104,17 +158,40 @@ function ghReason(error: unknown) {
 }
 
 /** The newest PR from `branch` of the Target Repo itself; throws if gh fails. */
-function newestPr(repo: string, branch: string, env: Record<string, string | undefined>) {
+function newestPr(
+  repo: string,
+  branch: string,
+  env: Record<string, string | undefined>,
+) {
   const owner = repo.split("/")[0]!.toLowerCase();
   // --head matches the branch name in forks too, so keep only PRs from the Target Repo itself.
   // ponytail: looks at the newest 20 PRs for the name; enough unless forks reuse it heavily
   const json = gh(env, [
-    "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "20", "--json", "number,url,state,headRefOid,headRepositoryOwner",
+    "pr",
+    "list",
+    "--repo",
+    repo,
+    "--head",
+    branch,
+    "--state",
+    "all",
+    "--limit",
+    "20",
+    "--json",
+    "number,url,state,headRefOid,headRepositoryOwner",
   ]);
   // headRepositoryOwner is null when the PR's fork was deleted.
-  type Pr = { number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; headRefOid: string; headRepositoryOwner: { login: string } | null };
+  type Pr = {
+    number: number;
+    url: string;
+    state: "OPEN" | "CLOSED" | "MERGED";
+    headRefOid: string;
+    headRepositoryOwner: { login: string } | null;
+  };
   // gh lists newest first.
-  return (JSON.parse(json) as Pr[]).find((p) => p.headRepositoryOwner?.login.toLowerCase() === owner);
+  return (JSON.parse(json) as Pr[]).find(
+    (p) => p.headRepositoryOwner?.login.toLowerCase() === owner,
+  );
 }
 
 /**
@@ -123,11 +200,30 @@ function newestPr(repo: string, branch: string, env: Record<string, string | und
  * branches with commits their PR never got, and branches checked out in a worktree. Only warns
  * on failure: cleanup never stops a run.
  */
-function pruneBranches(clone: string, repo: string, env: Record<string, string | undefined>) {
-  const warn = (what: string, error: unknown) => emit({ type: "message", level: "warning", text: `${what}: ${(error as Error).message.trim()}` });
+function pruneBranches(
+  clone: string,
+  repo: string,
+  env: Record<string, string | undefined>,
+) {
+  const warn = (what: string, error: unknown) =>
+    emit({
+      type: "message",
+      level: "warning",
+      text: `${what}: ${(error as Error).message.trim()}`,
+    });
   let refs: string;
   try {
-    refs = execFileSync("git", ["-C", clone, "for-each-ref", "--format=%(refname:short) %(worktreepath)", "refs/heads/agent/"], { encoding: "utf8", stdio: "pipe", timeout: lease(LIMITS.local) });
+    refs = execFileSync(
+      "git",
+      [
+        "-C",
+        clone,
+        "for-each-ref",
+        "--format=%(refname:short) %(worktreepath)",
+        "refs/heads/agent/",
+      ],
+      { encoding: "utf8", stdio: "pipe", timeout: lease(LIMITS.local) },
+    );
   } catch (error) {
     return warn("can't list agent/* branches", error);
   }
@@ -136,9 +232,17 @@ function pruneBranches(clone: string, repo: string, env: Record<string, string |
     if (!branch || worktree) continue;
     try {
       const pr = newestPr(repo, branch, env);
-      if (!pr || pr.state === "OPEN" || !onPr(clone, branch, pr.headRefOid)) continue;
-      execFileSync("git", ["-C", clone, "branch", "-D", branch], { stdio: "pipe", timeout: lease(LIMITS.local) });
-      emit({ type: "message", level: "info", text: `pruned ${branch} (PR #${pr.number} ${pr.state.toLowerCase()})` });
+      if (!pr || pr.state === "OPEN" || !onPr(clone, branch, pr.headRefOid))
+        continue;
+      execFileSync("git", ["-C", clone, "branch", "-D", branch], {
+        stdio: "pipe",
+        timeout: lease(LIMITS.local),
+      });
+      emit({
+        type: "message",
+        level: "info",
+        text: `pruned ${branch} (PR #${pr.number} ${pr.state.toLowerCase()})`,
+      });
     } catch (error) {
       warn(`can't look up the PR for ${branch} or delete it`, error);
     }
@@ -150,12 +254,29 @@ function keptWork(clone: string, branch: string, dirty: boolean) {
   // The agent's commits no origin ref has: Sandcastle leaves them on the clone's branch. No branch counts 0.
   let count: number | undefined;
   try {
-    count = Number(execFileSync("git", ["-C", clone, "rev-list", "--count", "--ignore-missing", `refs/heads/${branch}`, "--not", "--remotes=origin"], { encoding: "utf8", stdio: "pipe", timeout: lease(LIMITS.local) }));
+    count = Number(
+      execFileSync(
+        "git",
+        [
+          "-C",
+          clone,
+          "rev-list",
+          "--count",
+          "--ignore-missing",
+          `refs/heads/${branch}`,
+          "--not",
+          "--remotes=origin",
+        ],
+        { encoding: "utf8", stdio: "pipe", timeout: lease(LIMITS.local) },
+      ),
+    );
   } catch {
     // Unknown, said so in the line; the caller's hand-back or result matters more.
   }
   const kept = [
-    count === undefined ? `unknown number of unpushed commits on ${branch}` : `${count ? plural(count, "unpushed commit") : "no unpushed commits"} on ${branch}`,
+    count === undefined
+      ? `unknown number of unpushed commits on ${branch}`
+      : `${count ? plural(count, "unpushed commit") : "no unpushed commits"} on ${branch}`,
     ...(dirty ? ["uncommitted changes kept in Sandcastle's worktree"] : []),
   ].join(", ");
   return { count, kept, any: count !== 0 || dirty };
@@ -169,10 +290,35 @@ function keptWork(clone: string, branch: string, dirty: boolean) {
  * fails, the line still names the failure and says what to finish by hand. `alert` is the part of the reason
  * the dev must act on before a rerun: the line carries it even when the comment has the reason.
  */
-function handBack(failure: RunFailure, { clone, repo, issue, branch, signature, env, partialClaim, alert }: { clone: string; repo: string; issue: string; branch: string; signature: string; env: Record<string, string | undefined>; partialClaim: boolean; alert: string }) {
+function handBack(
+  failure: RunFailure,
+  {
+    clone,
+    repo,
+    issue,
+    branch,
+    signature,
+    env,
+    partialClaim,
+    alert,
+  }: {
+    clone: string;
+    repo: string;
+    issue: string;
+    branch: string;
+    signature: string;
+    env: Record<string, string | undefined>;
+    partialClaim: boolean;
+    alert: string;
+  },
+) {
   const resets = failure.kind === "usage-limit" ? failure.resets : undefined;
-  const heading = failure.agent ? "Agent run failed" : "Run failed after claiming";
-  const lead = resets ? `usage limit hit, resets ${resets}.` : `${heading.toLowerCase()}.`;
+  const heading = failure.agent
+    ? "Agent run failed"
+    : "Run failed after claiming";
+  const lead = resets
+    ? `usage limit hit, resets ${resets}.`
+    : `${heading.toLowerCase()}.`;
   const rerun = `Rerun${resets ? " after reset" : ""}: npm run work -- ${repo} ${issue}`;
 
   const { count, kept } = keptWork(clone, branch, failure.dirty);
@@ -181,15 +327,35 @@ function handBack(failure: RunFailure, { clone, repo, issue, branch, signature, 
   let next: string;
   try {
     const pr = newestPr(repo, branch, env);
-    const { labels } = JSON.parse(gh(env, ["issue", "view", issue, "--repo", repo, "--json", "labels"])) as { labels: { name: string }[] };
+    const { labels } = JSON.parse(
+      gh(env, ["issue", "view", issue, "--repo", repo, "--json", "labels"]),
+    ) as { labels: { name: string }[] };
     if (pr?.state === "OPEN") {
       // A finished run keeps agent:working while its PR is open; a rerun would duplicate it.
-      [status, next] = [`left claimed (PR #${pr.number} is open)`, `Review PR #${pr.number}.`];
+      [status, next] = [
+        `left claimed (PR #${pr.number} is open)`,
+        `Review PR #${pr.number}.`,
+      ];
     } else if (partialClaim || labels.some((l) => l.name === "agent:working")) {
-      gh(env, ["issue", "edit", issue, "--repo", repo, "--remove-assignee", "@me", "--remove-label", "agent:working", "--add-label", "ready-for-agent"]);
+      gh(env, [
+        "issue",
+        "edit",
+        issue,
+        "--repo",
+        repo,
+        "--remove-assignee",
+        "@me",
+        "--remove-label",
+        "agent:working",
+        "--add-label",
+        "ready-for-agent",
+      ]);
       [status, next] = ["handed back", rerun];
     } else {
-      [status, next] = ["left as is (no agent:working label)", "The Claim Gate takes it again once it is ready-for-agent."];
+      [status, next] = [
+        "left as is (no agent:working label)",
+        "The Claim Gate takes it again once it is ready-for-agent.",
+      ];
     }
   } catch (error) {
     // Nor will the comment carry the reason: show it here.
@@ -197,14 +363,18 @@ function handBack(failure: RunFailure, { clone, repo, issue, branch, signature, 
   }
 
   try {
-    gh(env, ["issue", "comment", issue, "--repo", repo, "--body-file", "-"], [
-      signature,
-      `## ${heading}`,
-      ...(failure.reason ? ["```text\n" + failure.reason + "\n```"] : []),
-      ...(resets ? [`Usage limit resets ${resets}.`] : []),
-      `#${issue} ${status}; ${kept}.${count ? " The next run continues from them." : ""}`,
-      next,
-    ].join("\n\n"));
+    gh(
+      env,
+      ["issue", "comment", issue, "--repo", repo, "--body-file", "-"],
+      [
+        signature,
+        `## ${heading}`,
+        ...(failure.reason ? ["```text\n" + failure.reason + "\n```"] : []),
+        ...(resets ? [`Usage limit resets ${resets}.`] : []),
+        `#${issue} ${status}; ${kept}.${count ? " The next run continues from them." : ""}`,
+        next,
+      ].join("\n\n"),
+    );
   } catch (error) {
     // The comment would have carried the reason: show it here instead.
     return `${lead} #${issue} ${status}, but commenting on it failed: ${(error as Error).message.trim()}\n${failure.reason}\n${next}`;
@@ -220,16 +390,33 @@ function stopOn<T extends object>(result: T | Stop): T {
 /** A run's `result` event, whatever happened: a StopError or any other error becomes a failed result. Every run ends with exactly one. */
 export function resultOf(run: Promise<ResultEvent>): Promise<ResultEvent> {
   return run.catch((error): ResultEvent => {
-    if (error instanceof StopError) return { type: "result", outcome: "failed", reason: error.message };
+    if (error instanceof StopError)
+      return { type: "result", outcome: "failed", reason: error.message };
     // Unexpected: the whole error for the dev, then its trimmed reason as the result.
-    emit({ type: "message", level: "error", text: error instanceof Error && error.stack ? error.stack : String(error) });
-    return { type: "result", outcome: "failed", reason: runFailure(error).reason };
+    emit({
+      type: "message",
+      level: "error",
+      text: error instanceof Error && error.stack ? error.stack : String(error),
+    });
+    return {
+      type: "result",
+      outcome: "failed",
+      reason: runFailure(error).reason,
+    };
   });
 }
 
 /** Runs one issue and returns its `result` event, failed ones past the claim included; throws StopError when it stops before the claim. */
-export async function work(args: readonly string[], env: Record<string, string | undefined>, deps: Deps): Promise<ResultEvent> {
-  const { gitBaseUrl = "https://github.com", root = process.cwd(), logs } = deps;
+export async function work(
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+  deps: Deps,
+): Promise<ResultEvent> {
+  const {
+    gitBaseUrl = "https://github.com",
+    root = process.cwd(),
+    logs,
+  } = deps;
   const at = (path: string) => resolve(root, path);
   const read = (path: string) => {
     try {
@@ -243,7 +430,11 @@ export async function work(args: readonly string[], env: Record<string, string |
   try {
     pruneLogs(logs, new Date());
   } catch (error) {
-    emit({ type: "message", level: "warning", text: `can't delete old logs in ${logs}: ${(error as Error).message}` });
+    emit({
+      type: "message",
+      level: "warning",
+      text: `can't delete old logs in ${logs}: ${(error as Error).message}`,
+    });
   }
   const { repo, ghToken, clonePath } = stopOn(parseTarget(args, env));
   logContext({ repo });
@@ -253,11 +444,19 @@ export async function work(args: readonly string[], env: Record<string, string |
 
   // Clone, fetch and the devcontainer checkout move a whole tree, so they share the clone limit and its hint.
   const cloneTimedOut = (error: unknown) =>
-    (error as NodeJS.ErrnoException).code === "ETIMEDOUT" ? new Error(`git timed out after ${cloneLimit.timeout} s: set FACTORY_CLONE_TIMEOUT (seconds) to give it longer`) : error;
+    (error as NodeJS.ErrnoException).code === "ETIMEDOUT"
+      ? new Error(
+          `git timed out after ${cloneLimit.timeout} s: set FACTORY_CLONE_TIMEOUT (seconds) to give it longer`,
+        )
+      : error;
   const git = (...gitArgs: string[]) => {
     try {
       // git's stdout to stderr: in --events mode stdout carries only events. No prompt: a missing credential fails instead of waiting.
-      execFileSync("git", [...CREDENTIALS, ...gitArgs], { stdio: ["inherit", 2, 2], env: { ...env, FACTORY_GH_TOKEN: ghToken, GIT_TERMINAL_PROMPT: "0" }, timeout: lease(cloneLimit) });
+      execFileSync("git", [...CREDENTIALS, ...gitArgs], {
+        stdio: ["inherit", 2, 2],
+        env: { ...env, FACTORY_GH_TOKEN: ghToken, GIT_TERMINAL_PROMPT: "0" },
+        timeout: lease(cloneLimit),
+      });
     } catch (error) {
       throw cloneTimedOut(error);
     }
@@ -265,7 +464,11 @@ export async function work(args: readonly string[], env: Record<string, string |
   if (!existsSync(clone)) git("clone", `${gitBaseUrl}/${repo}.git`, clone);
   else git("-C", clone, "fetch", "origin");
   const exclude = `${clone}/.git/info/exclude`;
-  if (!readFileSync(exclude, { encoding: "utf8", flag: "a+" }).split("\n").includes(".sandcastle/")) {
+  if (
+    !readFileSync(exclude, { encoding: "utf8", flag: "a+" })
+      .split("\n")
+      .includes(".sandcastle/")
+  ) {
     appendFileSync(exclude, "\n.sandcastle/\n"); // Sandcastle's scratch folder, ignored locally only
   }
   const ghEnv = { ...env, GH_TOKEN: ghToken };
@@ -275,42 +478,89 @@ export async function work(args: readonly string[], env: Record<string, string |
   // Only a path that isn't in the tree is missing: any other failure stops the run.
   const gitRead = (file: string, gitArgs: string[]) => {
     try {
-      return execFileSync("git", ["-C", clone, ...gitArgs], { encoding: "utf8", stdio: "pipe", maxBuffer: MAX_FILE, timeout: lease(LIMITS.local) });
+      return execFileSync("git", ["-C", clone, ...gitArgs], {
+        encoding: "utf8",
+        stdio: "pipe",
+        maxBuffer: MAX_FILE,
+        timeout: lease(LIMITS.local),
+      });
     } catch (error) {
-      const reason = (error as NodeJS.ErrnoException).code === "ENOBUFS" ? "it's over 64 MiB" : (error as Error).message;
+      const reason =
+        (error as NodeJS.ErrnoException).code === "ENOBUFS"
+          ? "it's over 64 MiB"
+          : (error as Error).message;
       throw new StopError(`can't read ${file} in ${repo}: ${reason}`);
     }
   };
-  const has = (file: string) => gitRead(file, ["ls-tree", "--name-only", "origin/HEAD", "--", file]) !== "";
-  const plan = stopOn(planRun(
-    args,
-    env,
-    { read, exists: (path) => existsSync(at(path)) },
-    { read: (file) => (has(file) ? gitRead(file, ["show", `origin/HEAD:${file}`]) : undefined), exists: has },
-  ));
+  const has = (file: string) =>
+    gitRead(file, ["ls-tree", "--name-only", "origin/HEAD", "--", file]) !== "";
+  const plan = stopOn(
+    planRun(
+      args,
+      env,
+      { read, exists: (path) => existsSync(at(path)) },
+      {
+        read: (file) =>
+          has(file)
+            ? gitRead(file, ["show", `origin/HEAD:${file}`])
+            : undefined,
+        exists: has,
+      },
+    ),
+  );
   const { issue, fresh, freshCommand } = plan.target;
   logContext({ issue });
   const branch = `agent/issue-${issue}`;
 
   // Docker's layer cache decides what rebuilds. One identical retry heals network glitches.
   // Output goes to a log of its own, never into memory, which the retry overwrites; a second failure shows its end.
-  function build(image: string, command: string, buildArgs: string[], { input, hint, action = "build" }: { input?: string; hint?: string; action?: "build" | "pull" } = {}) {
+  function build(
+    image: string,
+    command: string,
+    buildArgs: string[],
+    {
+      input,
+      hint,
+      action = "build",
+    }: { input?: string; hint?: string; action?: "build" | "pull" } = {},
+  ) {
     const log = buildLog(logs, { repo, issue, action, image }, new Date());
     mkdirSync(dirname(log), { recursive: true });
     emit({ type: "build", action, image, phase: "start" });
     for (let attempt = 1; ; attempt++) {
       const fd = openSync(log, "w");
-      const result = spawnSync(command, buildArgs, { input, stdio: ["pipe", fd, fd], env, timeout: lease(buildLimit) });
+      const result = spawnSync(command, buildArgs, {
+        input,
+        stdio: ["pipe", fd, fd],
+        env,
+        timeout: lease(buildLimit),
+      });
       closeSync(fd);
-      if (result.status === 0) return emit({ type: "build", action, image, phase: "done" });
+      if (result.status === 0)
+        return emit({ type: "build", action, image, phase: "done" });
       if (attempt === 2) {
-        const tail = execFileSync("tail", ["-n", "100", log], { encoding: "utf8", timeout: lease(LIMITS.local) }).trimEnd();
-        const timedOut = (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+        const tail = execFileSync("tail", ["-n", "100", log], {
+          encoding: "utf8",
+          timeout: lease(LIMITS.local),
+        }).trimEnd();
+        const timedOut =
+          (result.error as NodeJS.ErrnoException | undefined)?.code ===
+          "ETIMEDOUT";
         emit({
-          type: "build", action, image, phase: "failed", log,
-          output: [tail, ...(result.error ? [String(result.error)] : [])].filter(Boolean).join("\n"),
+          type: "build",
+          action,
+          image,
+          phase: "failed",
+          log,
+          output: [tail, ...(result.error ? [String(result.error)] : [])]
+            .filter(Boolean)
+            .join("\n"),
           hints: [
-            ...(timedOut ? [`The ${action} timed out after ${buildLimit.timeout} s: set FACTORY_BUILD_TIMEOUT (seconds) to give it longer.`] : []),
+            ...(timedOut
+              ? [
+                  `The ${action} timed out after ${buildLimit.timeout} s: set FACTORY_BUILD_TIMEOUT (seconds) to give it longer.`,
+                ]
+              : []),
             ...(hint ? [hint] : []),
             ...(fresh ? [] : [`To rebuild from scratch:\n  ${freshCommand}`]),
           ],
@@ -332,7 +582,10 @@ export async function work(args: readonly string[], env: Record<string, string |
   emit({ type: "message", level: "info", text: plan.base.source });
   // Self-update pulls code, not dependencies: say so rather than report a failed build.
   const devcontainer = at("node_modules/.bin/devcontainer");
-  if (plan.base.devcontainer && !existsSync(devcontainer)) throw new StopError("node_modules/.bin/devcontainer is missing: run `npm ci` in the factory checkout");
+  if (plan.base.devcontainer && !existsSync(devcontainer))
+    throw new StopError(
+      "node_modules/.bin/devcontainer is missing: run `npm ci` in the factory checkout",
+    );
 
   // The Claim Gate and the claim, on the host before anything slow, so the caller knows the claim
   // before an image build or install can fail. The gate refuses unless a human approved the
@@ -343,12 +596,46 @@ export async function work(args: readonly string[], env: Record<string, string |
     throw new StopError("claim refused");
   };
   try {
-    gh(ghEnv, ["issue", "view", issue, "--repo", repo, "--json", "labels,assignees", "--jq", plan.run.claimGate]);
-    gh(ghEnv, ["label", "create", "agent:working", "--repo", repo, "--color", "FBCA04", "--description", "An agent is working on this issue", "--force"]);
+    gh(ghEnv, [
+      "issue",
+      "view",
+      issue,
+      "--repo",
+      repo,
+      "--json",
+      "labels,assignees",
+      "--jq",
+      plan.run.claimGate,
+    ]);
+    gh(ghEnv, [
+      "label",
+      "create",
+      "agent:working",
+      "--repo",
+      repo,
+      "--color",
+      "FBCA04",
+      "--description",
+      "An agent is working on this issue",
+      "--force",
+    ]);
   } catch (error) {
     refuse(ghReason(error));
   }
-  const claimEdit = () => gh(ghEnv, ["issue", "edit", issue, "--repo", repo, "--add-assignee", "@me", "--add-label", "agent:working", "--remove-label", "ready-for-agent"]);
+  const claimEdit = () =>
+    gh(ghEnv, [
+      "issue",
+      "edit",
+      issue,
+      "--repo",
+      repo,
+      "--add-assignee",
+      "@me",
+      "--add-label",
+      "agent:working",
+      "--remove-label",
+      "ready-for-agent",
+    ]);
   let partialClaim: string | undefined;
   try {
     claimEdit();
@@ -364,7 +651,11 @@ export async function work(args: readonly string[], env: Record<string, string |
   // refuses with no Hand-back, which could strip a live winner's claim.
   const run = randomUUID();
   try {
-    gh(ghEnv, ["issue", "comment", issue, "--repo", repo, "--body-file", "-"], `${plan.target.signature}\n\n${CLAIM_MARKER}${run} -->\nClaimed by a factory run.`);
+    gh(
+      ghEnv,
+      ["issue", "comment", issue, "--repo", repo, "--body-file", "-"],
+      `${plan.target.signature}\n\n${CLAIM_MARKER}${run} -->\nClaimed by a factory run.`,
+    );
   } catch (error) {
     refuse(ghReason(error));
   }
@@ -373,7 +664,15 @@ export async function work(args: readonly string[], env: Record<string, string |
   const readClaims = () => {
     let live: Claim[] = [];
     let ours: Claim | undefined;
-    for (const line of gh(ghEnv, ["api", `repos/${repo}/issues/${issue}/timeline`, "--paginate", "--jq", CLAIMS]).split("\n").filter(Boolean)) {
+    for (const line of gh(ghEnv, [
+      "api",
+      `repos/${repo}/issues/${issue}/timeline`,
+      "--paginate",
+      "--jq",
+      CLAIMS,
+    ])
+      .split("\n")
+      .filter(Boolean)) {
       const event = JSON.parse(line) as Claim | { id?: undefined };
       if (event.id === undefined) {
         live = [];
@@ -383,8 +682,14 @@ export async function work(args: readonly string[], env: Record<string, string |
       if (event.run === run) ours = event;
     }
     // The timeline may lag behind the comment.
-    if (!ours) throw new Error("this run's claim comment isn't in the issue's timeline");
-    return { ours, winner: live.length ? live.reduce((a, b) => (b.id < a.id ? b : a)) : undefined };
+    if (!ours)
+      throw new Error("this run's claim comment isn't in the issue's timeline");
+    return {
+      ours,
+      winner: live.length
+        ? live.reduce((a, b) => (b.id < a.id ? b : a))
+        : undefined,
+    };
   };
   let claims: ReturnType<typeof readClaims>;
   try {
@@ -393,7 +698,9 @@ export async function work(args: readonly string[], env: Record<string, string |
     try {
       claims = readClaims();
     } catch (error) {
-      refuse(`can't read back the claim comments on #${issue}: ${ghReason(error)}`);
+      refuse(
+        `can't read back the claim comments on #${issue}: ${ghReason(error)}`,
+      );
     }
   }
   const { ours, winner } = claims;
@@ -402,16 +709,37 @@ export async function work(args: readonly string[], env: Record<string, string |
       gh(ghEnv, args);
       return true;
     } catch (error) {
-      emit({ type: "message", level: "warning", text: `can't ${what}: ${ghReason(error)}` });
+      emit({
+        type: "message",
+        level: "warning",
+        text: `can't ${what}: ${ghReason(error)}`,
+      });
       return false;
     }
   };
   if (winner?.run !== run) {
     // The same login is the winner's assignee too. One call that names the login: gh issue edit
     // writes back the whole assignee list it read, which could undo a Hand-back's unassign.
-    if (winner?.login !== ours.login) cleanUp(`unassign ${ours.login} from #${issue}`, ["api", "-X", "DELETE", `repos/${repo}/issues/${issue}/assignees`, "-f", `assignees[]=${ours.login}`]);
-    cleanUp(`delete claim comment ${ours.id}`, ["api", "-X", "DELETE", `repos/${repo}/issues/comments/${ours.id}`]);
-    refuse(winner ? `another run claimed #${issue} first (claim comment ${winner.id} by ${winner.login})` : `#${issue} was handed back while this run was claiming it`);
+    if (winner?.login !== ours.login)
+      cleanUp(`unassign ${ours.login} from #${issue}`, [
+        "api",
+        "-X",
+        "DELETE",
+        `repos/${repo}/issues/${issue}/assignees`,
+        "-f",
+        `assignees[]=${ours.login}`,
+      ]);
+    cleanUp(`delete claim comment ${ours.id}`, [
+      "api",
+      "-X",
+      "DELETE",
+      `repos/${repo}/issues/comments/${ours.id}`,
+    ]);
+    refuse(
+      winner
+        ? `another run claimed #${issue} first (claim comment ${winner.id} by ${winner.login})`
+        : `#${issue} was handed back while this run was claiming it`,
+    );
   }
   if (!partialClaim && !claimIntact(ours.login)) {
     // A Hand-back that landed during the claim edit undid part of it.
@@ -426,9 +754,28 @@ export async function work(args: readonly string[], env: Record<string, string |
     // The edit may have left ready-for-agent on, and then the Hand-back's re-add makes no label event
     // to outdate this run's claim comment: the next run would lose the tie to it.
     // If the removal fails, the reason has to say so: the dev line and the Hand-back comment would call for a rerun that can't win.
-    const removed = cleanUp(`remove ready-for-agent from #${issue}`, ["issue", "edit", issue, "--repo", repo, "--remove-label", "ready-for-agent"]);
-    const alert = removed ? "" : `\nready-for-agent may still be on #${issue}, and then claim comment ${ours.id} wins every later tie: delete it before a rerun.`;
-    return failedAfterClaim({ kind: "other", agent: false, reason: `claiming #${issue} failed partway: ${partialClaim}${alert}`, dirty: false }, {}, { partialClaim: true, alert });
+    const removed = cleanUp(`remove ready-for-agent from #${issue}`, [
+      "issue",
+      "edit",
+      issue,
+      "--repo",
+      repo,
+      "--remove-label",
+      "ready-for-agent",
+    ]);
+    const alert = removed
+      ? ""
+      : `\nready-for-agent may still be on #${issue}, and then claim comment ${ours.id} wins every later tie: delete it before a rerun.`;
+    return failedAfterClaim(
+      {
+        kind: "other",
+        agent: false,
+        reason: `claiming #${issue} failed partway: ${partialClaim}${alert}`,
+        dirty: false,
+      },
+      {},
+      { partialClaim: true, alert },
+    );
   }
 
   // Set once the sandbox is closed: Sandcastle kept its worktree for uncommitted changes.
@@ -439,7 +786,10 @@ export async function work(args: readonly string[], env: Record<string, string |
     return await buildAndRun();
   } catch (error) {
     // Past the claim, any failure hands the issue back, so it's never left claimed by a dead run.
-    return failedAfterClaim(runFailure(error, dirty), agentLogPath && existsSync(agentLogPath) ? { log: agentLogPath } : {});
+    return failedAfterClaim(
+      runFailure(error, dirty),
+      agentLogPath && existsSync(agentLogPath) ? { log: agentLogPath } : {},
+    );
   }
 
   /**
@@ -449,12 +799,45 @@ export async function work(args: readonly string[], env: Record<string, string |
    * `partialClaim`: the claim edit itself failed, so the Hand-back mustn't wait for agent:working.
    * `alert`: the end of the reason that the Hand-back's line must keep.
    */
-  function failedAfterClaim(failure: RunFailure, log: { log?: string } = {}, { partialClaim = false, alert = "" } = {}): ResultEvent {
-    const at = failure.kind === "usage-limit" ? resetsAt(failure.resets, new Date()) : undefined;
-    const usage = { ...(failure.kind === "usage-limit" ? { resets: failure.resets } : {}), ...(at ? { resetsAt: at } : {}) };
-    if (!deps.events) return { type: "result", outcome: "failed", reason: handBack(failure, { clone, repo, issue, branch, signature: plan.target.signature, env: ghEnv, partialClaim, alert }), ...log, ...usage };
+  function failedAfterClaim(
+    failure: RunFailure,
+    log: { log?: string } = {},
+    { partialClaim = false, alert = "" } = {},
+  ): ResultEvent {
+    const at =
+      failure.kind === "usage-limit"
+        ? resetsAt(failure.resets, new Date())
+        : undefined;
+    const usage = {
+      ...(failure.kind === "usage-limit" ? { resets: failure.resets } : {}),
+      ...(at ? { resetsAt: at } : {}),
+    };
+    if (!deps.events)
+      return {
+        type: "result",
+        outcome: "failed",
+        reason: handBack(failure, {
+          clone,
+          repo,
+          issue,
+          branch,
+          signature: plan.target.signature,
+          env: ghEnv,
+          partialClaim,
+          alert,
+        }),
+        ...log,
+        ...usage,
+      };
     const { kept, any } = keptWork(clone, branch, failure.dirty);
-    return { type: "result", outcome: "failed", reason: failure.reason, ...log, ...usage, ...(any ? { kept } : {}) };
+    return {
+      type: "result",
+      outcome: "failed",
+      reason: failure.reason,
+      ...log,
+      ...usage,
+      ...(any ? { kept } : {}),
+    };
   }
 
   /**
@@ -466,10 +849,23 @@ export async function work(args: readonly string[], env: Record<string, string |
   function claimLanded() {
     try {
       const me = gh(ghEnv, ["api", "user", "--jq", ".login"]).trim();
-      const { labels, assignees } = JSON.parse(gh(ghEnv, ["issue", "view", issue, "--repo", repo, "--json", "labels,assignees"])) as { labels: { name: string }[]; assignees: { login: string }[] };
+      const { labels, assignees } = JSON.parse(
+        gh(ghEnv, [
+          "issue",
+          "view",
+          issue,
+          "--repo",
+          repo,
+          "--json",
+          "labels,assignees",
+        ]),
+      ) as { labels: { name: string }[]; assignees: { login: string }[] };
       if (assignees.some((a) => a.login === me)) return true;
       const has = (name: string) => labels.some((l) => l.name === name);
-      return assignees.length === 0 && (has("agent:working") || !has("ready-for-agent"));
+      return (
+        assignees.length === 0 &&
+        (has("agent:working") || !has("ready-for-agent"))
+      );
     } catch {
       return true;
     }
@@ -478,9 +874,23 @@ export async function work(args: readonly string[], env: Record<string, string |
   /** After winning the tie: whether the claim edit's three changes are all on the issue. Unknown if the read fails, so it counts as intact. */
   function claimIntact(login: string) {
     try {
-      const { labels, assignees } = JSON.parse(gh(ghEnv, ["issue", "view", issue, "--repo", repo, "--json", "labels,assignees"])) as { labels: { name: string }[]; assignees: { login: string }[] };
+      const { labels, assignees } = JSON.parse(
+        gh(ghEnv, [
+          "issue",
+          "view",
+          issue,
+          "--repo",
+          repo,
+          "--json",
+          "labels,assignees",
+        ]),
+      ) as { labels: { name: string }[]; assignees: { login: string }[] };
       const has = (name: string) => labels.some((l) => l.name === name);
-      return assignees.some((a) => a.login === login) && has("agent:working") && !has("ready-for-agent");
+      return (
+        assignees.some((a) => a.login === login) &&
+        has("agent:working") &&
+        !has("ready-for-agent")
+      );
     } catch {
       return true;
     }
@@ -499,34 +909,76 @@ export async function work(args: readonly string[], env: Record<string, string |
       try {
         mkdirSync(workspace);
         try {
-          execFileSync("git", ["-C", clone, `--work-tree=${workspace}`, "checkout", "origin/HEAD", "--", "."], {
-            stdio: "pipe",
-            timeout: lease(cloneLimit),
-            // The smudge filter would fetch LFS content with the user's credentials, not the factory's.
-            env: { ...env, GIT_INDEX_FILE: join(scratch, "index"), GIT_LFS_SKIP_SMUDGE: "1" },
-          });
+          execFileSync(
+            "git",
+            [
+              "-C",
+              clone,
+              `--work-tree=${workspace}`,
+              "checkout",
+              "origin/HEAD",
+              "--",
+              ".",
+            ],
+            {
+              stdio: "pipe",
+              timeout: lease(cloneLimit),
+              // The smudge filter would fetch LFS content with the user's credentials, not the factory's.
+              env: {
+                ...env,
+                GIT_INDEX_FILE: join(scratch, "index"),
+                GIT_LFS_SKIP_SMUDGE: "1",
+              },
+            },
+          );
         } catch (error) {
           throw cloneTimedOut(error);
         }
         build(plan.base.devcontainer.image, devcontainer, [
-          "build", "--workspace-folder", workspace, "--config", join(workspace, plan.base.devcontainer.config),
-          "--image-name", plan.base.devcontainer.image, ...(fresh ? ["--no-cache"] : []),
+          "build",
+          "--workspace-folder",
+          workspace,
+          "--config",
+          join(workspace, plan.base.devcontainer.config),
+          "--image-name",
+          plan.base.devcontainer.image,
+          ...(fresh ? ["--no-cache"] : []),
         ]);
       } finally {
         rmSync(scratch, { recursive: true, force: true });
       }
     }
-    build(plan.image.name, "docker", [
-      // sandcastle-base:* only exists locally, so it can't be pulled; devcontainer build --no-cache refreshed it.
-      "build", "-t", plan.image.name, ...(fresh ? [...(plan.base.devcontainer ? [] : ["--pull"]), "--no-cache"] : []),
-      "--build-arg", `AGENT_UID=${process.getuid!()}`, "--build-arg", `AGENT_GID=${process.getgid!()}`,
-      "--build-arg", `CACHE_DATE=${new Date().toISOString().slice(0, 10)}`,
-      "--build-context", `factory=${FACTORY_CONTEXT}`, "-f", "-", at(plan.image.context),
-    ], {
-      input: plan.image.dockerfile,
-      // A name that passes validation can still not exist in apt, and --fresh never touches the list.
-      hint: plan.image.packages.length ? `If the failure is in the Package List layer, edit ${at(plan.image.packageList)}` : undefined,
-    });
+    build(
+      plan.image.name,
+      "docker",
+      [
+        // sandcastle-base:* only exists locally, so it can't be pulled; devcontainer build --no-cache refreshed it.
+        "build",
+        "-t",
+        plan.image.name,
+        ...(fresh
+          ? [...(plan.base.devcontainer ? [] : ["--pull"]), "--no-cache"]
+          : []),
+        "--build-arg",
+        `AGENT_UID=${process.getuid!()}`,
+        "--build-arg",
+        `AGENT_GID=${process.getgid!()}`,
+        "--build-arg",
+        `CACHE_DATE=${new Date().toISOString().slice(0, 10)}`,
+        "--build-context",
+        `factory=${FACTORY_CONTEXT}`,
+        "-f",
+        "-",
+        at(plan.image.context),
+      ],
+      {
+        input: plan.image.dockerfile,
+        // A name that passes validation can still not exist in apt, and --fresh never touches the list.
+        hint: plan.image.packages.length
+          ? `If the failure is in the Package List layer, edit ${at(plan.image.packageList)}`
+          : undefined,
+      },
+    );
 
     let result: SandboxRunResult;
     try {
@@ -535,12 +987,29 @@ export async function work(args: readonly string[], env: Record<string, string |
       // Also after failed or blocked runs, so the next image keeps what this one was missing.
       // The agent can replace the record with a symlink (to a host file, /dev/zero, ...): read only a regular file.
       const isFile = lstatSync(record, { throwIfNoEntry: false })?.isFile();
-      if (!isFile) emit({ type: "message", level: "warning", text: `not merging ${record}: it isn't a regular file` });
-      const merged = mergePackageList(read(plan.image.packageList) ?? "", isFile ? readFileSync(record, "utf8") : "");
-      for (const name of merged.rejected) emit({ type: "message", level: "warning", text: `not added to Package List, not an apt package name: ${JSON.stringify(name)}` });
+      if (!isFile)
+        emit({
+          type: "message",
+          level: "warning",
+          text: `not merging ${record}: it isn't a regular file`,
+        });
+      const merged = mergePackageList(
+        read(plan.image.packageList) ?? "",
+        isFile ? readFileSync(record, "utf8") : "",
+      );
+      for (const name of merged.rejected)
+        emit({
+          type: "message",
+          level: "warning",
+          text: `not added to Package List, not an apt package name: ${JSON.stringify(name)}`,
+        });
       if (merged.added.length) {
         writeFileSync(at(plan.image.packageList), merged.list);
-        emit({ type: "message", level: "info", text: `added to Package List: ${merged.added.join(" ")}` });
+        emit({
+          type: "message",
+          level: "info",
+          text: `added to Package List: ${merged.added.join(" ")}`,
+        });
       }
     }
 
@@ -549,23 +1018,48 @@ export async function work(args: readonly string[], env: Record<string, string |
       const newest = newestPr(repo, branch, ghEnv);
       if (newest?.state === "OPEN") pr = newest.url;
     } catch (error) {
-      emit({ type: "message", level: "warning", text: `can't look up the PR for ${branch}: ${(error as Error).message.trim()}` });
+      emit({
+        type: "message",
+        level: "warning",
+        text: `can't look up the PR for ${branch}: ${(error as Error).message.trim()}`,
+      });
     }
     const log = result.logFilePath ? { log: result.logFilePath } : {};
     // The agent marks itself blocked with ready-for-human. A failed lookup fails the run: its status would be a guess.
     let blocked = false;
     if (!pr) {
       try {
-        const json = gh(ghEnv, ["issue", "view", issue, "--repo", repo, "--json", "labels"]);
-        blocked = (JSON.parse(json) as { labels: { name: string }[] }).labels.some((l) => l.name === "ready-for-human");
+        const json = gh(ghEnv, [
+          "issue",
+          "view",
+          issue,
+          "--repo",
+          repo,
+          "--json",
+          "labels",
+        ]);
+        blocked = (
+          JSON.parse(json) as { labels: { name: string }[] }
+        ).labels.some((l) => l.name === "ready-for-human");
       } catch (error) {
-        return failedAfterClaim({ kind: "other", agent: false, reason: `can't check whether #${issue} is blocked: ${(error as Error).message.trim()}`, dirty }, log);
+        return failedAfterClaim(
+          {
+            kind: "other",
+            agent: false,
+            reason: `can't check whether #${issue} is blocked: ${(error as Error).message.trim()}`,
+            dirty,
+          },
+          log,
+        );
       }
     }
     const event = resultEvent({ ...result, branch }, { pr, blocked });
     if (event.outcome !== "failed") return event;
     // Returned, so the claim succeeded: the agent stopped on its own before finishing.
-    return failedAfterClaim({ kind: "other", agent: true, reason: event.reason, dirty }, log);
+    return failedAfterClaim(
+      { kind: "other", agent: true, reason: event.reason, dirty },
+      log,
+    );
   }
 
   /** The agent run, one Step at a time, each announced and leased: start the sandbox, install, run the agent, close the sandbox whatever happened. */
@@ -585,35 +1079,56 @@ export async function work(args: readonly string[], env: Record<string, string |
         // docker exec command line, which any user on the host can read.
         sandbox: docker({
           imageName: plan.image.name,
-          env: { GH_TOKEN: plan.target.ghToken, CLAUDE_CODE_OAUTH_TOKEN: plan.target.claudeToken },
+          env: {
+            GH_TOKEN: plan.target.ghToken,
+            CLAUDE_CODE_OAUTH_TOKEN: plan.target.claudeToken,
+          },
           mounts: [{ hostPath: runDir, sandboxPath: plan.run.dir.sandbox }],
         }),
         // Lets git push over HTTPS with GH_TOKEN.
-        hooks: { sandbox: { onSandboxReady: [{ command: "gh auth setup-git" }] } },
+        hooks: {
+          sandbox: { onSandboxReady: [{ command: "gh auth setup-git" }] },
+        },
       });
     } catch (error) {
       // It may not be the image (a branch conflict, Docker down), so the hint stays an "if".
-      if (!fresh) emit({ type: "message", level: "error", text: `The sandbox didn't start. If the error above is about the image, rebuild it from scratch:\n  ${freshCommand}` });
+      if (!fresh)
+        emit({
+          type: "message",
+          level: "error",
+          text: `The sandbox didn't start. If the error above is about the image, rebuild it from scratch:\n  ${freshCommand}`,
+        });
       throw error;
     }
     try {
       if (plan.run.installCommands.length) {
         const signal = AbortSignal.timeout(step("install"));
         // A failed install never stops the run: the prompt hands INSTALL_FAILED to the agent.
-        const ok = await sandbox.exec(installScript(plan.run.installCommands, plan.run.dir.sandbox), { signal }).then(
-          ({ exitCode }) => exitCode === 0,
-          (error) => {
-            if (!signal.aborted) throw error;
-            appendFileSync(at(plan.run.installFailed.host), `install timed out after ${LIMITS.install.timeout} s\n`);
-            return false;
-          },
-        );
+        const ok = await sandbox
+          .exec(installScript(plan.run.installCommands, plan.run.dir.sandbox), {
+            signal,
+          })
+          .then(
+            ({ exitCode }) => exitCode === 0,
+            (error) => {
+              if (!signal.aborted) throw error;
+              appendFileSync(
+                at(plan.run.installFailed.host),
+                `install timed out after ${LIMITS.install.timeout} s\n`,
+              );
+              return false;
+            },
+          );
         emit({ type: "install", ok });
       }
 
       // No session capture: the agent log has it all, and the factory never resumes a session.
       const agent = claudeCode(MODEL, { captureSessions: false });
-      agentLogPath = agentLog(logs, { repo, issue, agent: agent.name, model: MODEL }, new Date());
+      agentLogPath = agentLog(
+        logs,
+        { repo, issue, agent: agent.name, model: MODEL },
+        new Date(),
+      );
       step("agent", { agent: agent.name, model: MODEL, log: agentLogPath });
       // Sandcastle resets its idle timer on every line the agent prints, most of which aren't relayed: renew the lease at most once a minute.
       let renewed = Date.now();
@@ -633,15 +1148,24 @@ export async function work(args: readonly string[], env: Record<string, string |
               // The signal is for Sandcastle, not the dev.
               const text = event.message.replaceAll(COMPLETION_SIGNAL, "");
               if (text.trim()) emit({ type: "text", text });
-            }
-            else if (event.type === "toolCall") emit({ type: "toolCall", name: event.name, args: event.formattedArgs });
+            } else if (event.type === "toolCall")
+              emit({
+                type: "toolCall",
+                name: event.name,
+                args: event.formattedArgs,
+              });
             if (Date.now() - renewed > 60_000) {
               lease(LIMITS.agent);
               renewed = Date.now();
             }
           },
         },
-        promptArgs: { ISSUE_NUMBER: issue, PACKAGES_ADDED: plan.run.record.sandbox, INSTALL_FAILED: plan.run.installFailed.sandbox, SIGNATURE: plan.target.signature },
+        promptArgs: {
+          ISSUE_NUMBER: issue,
+          PACKAGES_ADDED: plan.run.record.sandbox,
+          INSTALL_FAILED: plan.run.installFailed.sandbox,
+          SIGNATURE: plan.target.signature,
+        },
         maxIterations: 1,
         completionSignal: COMPLETION_SIGNAL,
       });
@@ -651,7 +1175,11 @@ export async function work(args: readonly string[], env: Record<string, string |
       try {
         dirty = Boolean((await sandbox.close()).preservedWorktreePath);
       } catch (error) {
-        emit({ type: "message", level: "warning", text: `can't close the sandbox: ${(error as Error).message.trim()}` });
+        emit({
+          type: "message",
+          level: "warning",
+          text: `can't close the sandbox: ${(error as Error).message.trim()}`,
+        });
       }
     }
   }

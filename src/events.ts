@@ -16,7 +16,12 @@ export type RunEvent =
   /** The longest silence on stdout, in seconds, until the next line. Never printed in console mode. */
   | { type: "lease"; within: number }
   | { type: "message"; level: "info" | "warning" | "error"; text: string }
-  | { type: "build"; action: "build" | "pull"; image: string; phase: "start" | "retry" | "done" }
+  | {
+      type: "build";
+      action: "build" | "pull";
+      image: string;
+      phase: "start" | "retry" | "done";
+    }
   | {
       type: "build";
       action: "build" | "pull";
@@ -40,8 +45,21 @@ export type RunEvent =
   | { type: "install"; ok: boolean }
   | { type: "text"; text: string }
   | { type: "toolCall"; name: string; args: string }
-  | { type: "result"; outcome: "pr_opened"; branch: string; commits: number; pr: string; log?: string }
-  | { type: "result"; outcome: "blocked"; branch: string; commits: number; log?: string }
+  | {
+      type: "result";
+      outcome: "pr_opened";
+      branch: string;
+      commits: number;
+      pr: string;
+      log?: string;
+    }
+  | {
+      type: "result";
+      outcome: "blocked";
+      branch: string;
+      commits: number;
+      log?: string;
+    }
   | {
       type: "result";
       outcome: "failed";
@@ -90,7 +108,12 @@ export function lease(limit: Limit): number {
 export type ResultEvent = Extract<RunEvent, { type: "result" }>;
 
 /** The console line for each Step. Every Step needs a limit of the same name in LIMITS. */
-const STEPS = { sandbox: "starting the sandbox", install: "installing dependencies", agent: "starting the agent", close: "closing the sandbox" } as const;
+const STEPS = {
+  sandbox: "starting the sandbox",
+  install: "installing dependencies",
+  agent: "starting the agent",
+  close: "closing the sandbox",
+} as const;
 
 /** One stage of the agent run. */
 export type Step = keyof typeof STEPS;
@@ -110,16 +133,35 @@ const MAX_ARGS = 120;
  * signals completion in both good cases, so without a signal it stopped before it finished.
  */
 export function resultEvent(
-  result: Pick<SandboxRunResult, "commits" | "completionSignal" | "logFilePath"> & { branch: string },
+  result: Pick<
+    SandboxRunResult,
+    "commits" | "completionSignal" | "logFilePath"
+  > & { branch: string },
   { pr, blocked }: { pr?: string; blocked: boolean },
 ): ResultEvent {
   const { branch } = result;
   const commits = result.commits.length;
   const log = result.logFilePath ? { log: result.logFilePath } : {};
-  if (pr) return { type: "result", outcome: "pr_opened", branch, commits, pr, ...log };
-  if (blocked) return { type: "result", outcome: "blocked", branch, commits, ...log };
-  const what = result.completionSignal ? "finished without opening a PR or marking the issue ready-for-human" : "stopped without finishing";
-  return { type: "result", outcome: "failed", reason: `the agent ${what} (${plural(commits, "commit")} on ${branch})`, ...log };
+  if (pr)
+    return {
+      type: "result",
+      outcome: "pr_opened",
+      branch,
+      commits,
+      pr,
+      ...log,
+    };
+  if (blocked)
+    return { type: "result", outcome: "blocked", branch, commits, ...log };
+  const what = result.completionSignal
+    ? "finished without opening a PR or marking the issue ready-for-human"
+    : "stopped without finishing";
+  return {
+    type: "result",
+    outcome: "failed",
+    reason: `the agent ${what} (${plural(commits, "commit")} on ${branch})`,
+    ...log,
+  };
 }
 
 /** `n` and the noun, plural unless `n` is 1: "1 commit", "0 commits". */
@@ -151,16 +193,28 @@ export function render(event: RunEvent): string {
     case "build":
       switch (event.phase) {
         case "start":
-          return event.action === "pull" ? `pulling image ${event.image}` : `building image ${event.image} (a first build can take a few minutes)`;
+          return event.action === "pull"
+            ? `pulling image ${event.image}`
+            : `building image ${event.image} (a first build can take a few minutes)`;
         case "retry":
           return `image ${event.action} failed for ${event.image}, retrying once`;
         case "done":
-          return event.action === "pull" ? `pulled ${event.image}` : `image ready: ${event.image}`;
+          return event.action === "pull"
+            ? `pulled ${event.image}`
+            : `image ready: ${event.image}`;
         case "failed":
-          return [event.output, `image ${event.action} failed twice for ${event.image}. Full output: ${event.log}`, ...event.hints].filter(Boolean).join("\n");
+          return [
+            event.output,
+            `image ${event.action} failed twice for ${event.image}. Full output: ${event.log}`,
+            ...event.hints,
+          ]
+            .filter(Boolean)
+            .join("\n");
       }
     case "claim":
-      return event.claimed ? `claimed #${event.issue}` : `#${event.issue} not claimed: ${event.reason}`;
+      return event.claimed
+        ? `claimed #${event.issue}`
+        : `#${event.issue} not claimed: ${event.reason}`;
     case "step":
       return STEPS[event.name];
     case "install":
@@ -169,7 +223,10 @@ export function render(event: RunEvent): string {
       return event.text;
     case "toolCall": {
       const [first = ""] = event.args.split("\n");
-      const short = first.length > MAX_ARGS || first !== event.args.trimEnd() ? `${first.slice(0, MAX_ARGS)}…` : first;
+      const short =
+        first.length > MAX_ARGS || first !== event.args.trimEnd()
+          ? `${first.slice(0, MAX_ARGS)}…`
+          : first;
       return `▸ ${event.name}: ${short}`;
     }
     case "result":
@@ -203,7 +260,9 @@ export function eventsTo(write?: (line: string) => void) {
  */
 export function jsonEvents() {
   eventsTo((line) => writeAll(`${line}\n`));
-  process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+  process.stdout.write = process.stderr.write.bind(
+    process.stderr,
+  ) as typeof process.stdout.write;
 }
 
 /**
@@ -212,7 +271,7 @@ export function jsonEvents() {
  */
 function writeAll(text: string) {
   const buffer = Buffer.from(text);
-  for (let written = 0; written < buffer.length; ) {
+  for (let written = 0; written < buffer.length;) {
     try {
       written += writeSync(1, buffer, written);
     } catch (error) {
@@ -223,7 +282,13 @@ function writeAll(text: string) {
 }
 
 /** The factory log's folder, the run's repo and issue once known, and whether a failed write has warned. Unset: no factory log. */
-let factory: { logs: string; context: { repo?: string; issue?: string }; warned: boolean } | undefined;
+let factory:
+  | {
+      logs: string;
+      context: { repo?: string; issue?: string };
+      warned: boolean;
+    }
+  | undefined;
 
 /** Appends every event from here on to the factory log under `logs`, starting a run with no repo or issue. */
 export function logTo(logs: string) {
@@ -248,12 +313,19 @@ function log(event: RunEvent, ts: Date, logOnly?: Record<string, string>) {
   const path = factoryLog(factory.logs, ts);
   try {
     mkdirSync(dirname(path), { recursive: true });
-    appendFileSync(path, `${JSON.stringify({ type, ts: ts.toISOString(), ...factory.context, ...payload, ...logOnly })}\n`);
+    appendFileSync(
+      path,
+      `${JSON.stringify({ type, ts: ts.toISOString(), ...factory.context, ...payload, ...logOnly })}\n`,
+    );
   } catch (error) {
     if (factory.warned) return;
     // Set first: the warning is logged too, and fails the same way.
     factory.warned = true;
-    emit({ type: "message", level: "warning", text: `can't write the factory log ${path}: ${(error as Error).message}` });
+    emit({
+      type: "message",
+      level: "warning",
+      text: `can't write the factory log ${path}: ${(error as Error).message}`,
+    });
   }
 }
 
@@ -271,6 +343,9 @@ export function emit(event: RunEvent, logOnly?: Record<string, string>) {
   }
   if (midLine) process.stdout.write("\n");
   midLine = false;
-  const problem = (event.type === "message" && event.level !== "info") || (event.type === "build" && event.phase === "failed") || (event.type === "result" && event.outcome === "failed");
+  const problem =
+    (event.type === "message" && event.level !== "info") ||
+    (event.type === "build" && event.phase === "failed") ||
+    (event.type === "result" && event.outcome === "failed");
   (problem ? console.error : console.log)(out);
 }
