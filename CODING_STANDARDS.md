@@ -24,3 +24,13 @@ Shell scripts and Dockerfiles live in their own files (`src/add-package.sh`, `sr
 ## Types
 
 A type lives in the module that owns its concept (`RunPlan` in `run-plan.ts`, `Stop` in `stop.ts`). Don't add a shared `types.ts`.
+
+## Formatting and linting
+
+Prettier, with its defaults, owns formatting. Run `npm run format` before you commit. Don't restate a formatting rule in this file.
+
+oxlint owns the lint rules, configured in `.oxlintrc.json`. Fix a finding in the code. A new disable comment or rule change needs a reason in the PR.
+
+ShellCheck covers every `.sh` file.
+
+No tool enforces the other rules in this file, such as TSDoc on exported declarations and where a type lives. Review does.
