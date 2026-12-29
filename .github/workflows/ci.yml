@@ -17,5 +17,11 @@ jobs:
       - run: npm ci
         id: install
       - run: npm run typecheck
+      - run: npm run format:check
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      - run: npm run lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      - run: npm run lint:sh
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm test
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
