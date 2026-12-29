@@ -4,7 +4,7 @@
 (* Every action is one API call (or a local decision between two calls), so    *)
 (* any other run's call can land between two of them. SKILL.md maps each       *)
 (* operator to its code.                                                       *)
-EXTENDS Naturals, FiniteSets
+EXTENDS Naturals, FiniteSets, Sequences
 
 CONSTANTS
   Runs,             \* the runs of work() started on the issue
@@ -12,6 +12,7 @@ CONSTANTS
                     \* "never", "during hand-back" (the other already failed), "any time"
   SameLogin,        \* TRUE: every run uses one token; FALSE: each its own login
   ClaimCanFail,     \* the claim edit's API calls and claimLanded()'s read can fail
+  TiebreakCanFail,  \* the claim comment, its read-back and the loser's cleanup can fail
   HandBackCanFail   \* the Hand-back's gh calls can fail
 
 VARIABLES
@@ -24,15 +25,17 @@ VARIABLES
   failed,     \* one of those calls failed
   partial,    \* work.ts partialClaim: the claim edit failed, claimLanded() said it landed
   hbPr,       \* what the Hand-back's newestPr() saw
-  claimed     \* the run emitted claim claimed:true and has not given the issue up
+  claimed,    \* the run emitted claim claimed:true and has not given the issue up
+  claims      \* the runs whose claim comment is on the issue since it last got
+              \* ready-for-agent, lowest comment ID first
 
-vars == <<labels, assignees, prOpen, pc, snap, todo, failed, partial, hbPr, claimed>>
+vars == <<labels, assignees, prOpen, pc, snap, todo, failed, partial, hbPr, claimed, claims>>
 
 Login(r) == IF SameLogin THEN "factory" ELSE r
 
 Ended == {"refused", "pr opened", "blocked", "handed back", "left claimed", "left as is", "hand-back failed"}
 InFlight(r) == pc[r] \notin Ended \cup {"gate"}
-Claiming == {"claim read", "claim edit", "read-back"}
+Claiming == {"claim read", "claim edit", "read-back", "claim comment", "tiebreak", "lost read", "lost edit", "lost delete", "finish read", "finish edit"}
 HandingBack == {"hand-back labels", "hand-back read", "hand-back edit"}
 MayStart(r) ==
   \/ Overlap = "any time"
@@ -62,6 +65,11 @@ ClaimLanded(r) ==
   \/ Login(r) \in assignees
   \/ assignees = {} /\ ("agent:working" \in labels \/ "ready-for-agent" \notin labels)
 
+\* src/work.ts, the tiebreak: the run's claim comment is in the timeline after the
+\* latest `labeled ready-for-agent`, and has the lowest ID there
+InClaims(r) == \E i \in DOMAIN claims : claims[i] = r
+WinsTie(r) == InClaims(r) /\ Head(claims) = r
+
 \* src/work.ts handBack(): the branch that undoes the claim (after the open-PR branch)
 HandBackUndoes(r) == partial[r] \/ "agent:working" \in labels
 
@@ -81,22 +89,30 @@ Apply(r, call) ==
                  [] call = "remove agent:working"   -> labels \ {"agent:working"}
                  [] call = "remove ready-for-agent" -> labels \ {"ready-for-agent"}
                  [] OTHER                           -> labels
+  \* A `labeled ready-for-agent` event: the claim comments before it stop counting.
+  \* Assumed: adding a label the issue already has makes no event.
+  /\ claims' = IF call = "add ready-for-agent" /\ "ready-for-agent" \notin labels THEN <<>> ELSE claims
 
-Editing == {"claim edit", "hand-back edit", "block edit"}
+Editing == {"claim edit", "hand-back edit", "block edit", "lost edit", "finish edit"}
 CallsCanFail(r) == \/ pc[r] = "claim edit" /\ ClaimCanFail
+                   \/ pc[r] \in {"lost edit", "finish edit"} /\ TiebreakCanFail
                    \/ pc[r] = "hand-back edit" /\ HandBackCanFail
 
 \* `gh issue edit` reads the issue it is about to change.
 EditReads(r) ==
-  /\ pc[r] \in {"claim read", "hand-back read", "block read"}
+  /\ pc[r] \in {"claim read", "hand-back read", "block read", "lost read", "finish read"}
   /\ snap' = [snap EXCEPT ![r] = assignees]
   /\ todo' = [todo EXCEPT ![r] = CASE pc[r] = "claim read"     -> ClaimEdit
                                    [] pc[r] = "hand-back read" -> HandBackEdit
-                                   [] pc[r] = "block read"     -> BlockEdit]
+                                   [] pc[r] = "block read"     -> BlockEdit
+                                   [] pc[r] = "lost read"      -> {"unassign"}
+                                   [] pc[r] = "finish read"    -> {"remove ready-for-agent"}]
   /\ pc' = [pc EXCEPT ![r] = CASE pc[r] = "claim read"     -> "claim edit"
                                [] pc[r] = "hand-back read" -> "hand-back edit"
-                               [] pc[r] = "block read"     -> "block edit"]
-  /\ UNCHANGED <<labels, assignees, prOpen, failed, partial, hbPr, claimed>>
+                               [] pc[r] = "block read"     -> "block edit"
+                               [] pc[r] = "lost read"      -> "lost edit"
+                               [] pc[r] = "finish read"    -> "finish edit"]
+  /\ UNCHANGED <<labels, assignees, prOpen, failed, partial, hbPr, claimed, claims>>
 
 CallLands(r, call) ==
   /\ pc[r] \in Editing /\ call \in todo[r]
@@ -108,7 +124,7 @@ CallFails(r, call) ==
   /\ pc[r] \in Editing /\ call \in todo[r] /\ CallsCanFail(r)
   /\ todo' = [todo EXCEPT ![r] = @ \ {call}]
   /\ failed' = [failed EXCEPT ![r] = TRUE]
-  /\ UNCHANGED <<labels, assignees, prOpen, pc, snap, partial, hbPr, claimed>>
+  /\ UNCHANGED <<labels, assignees, prOpen, pc, snap, partial, hbPr, claimed, claims>>
 
 --------------------------------------------------------------------------------
 (* work(), one run.                                                            *)
@@ -118,52 +134,98 @@ Gate(r) ==
   /\ pc[r] = "gate"
   /\ MayStart(r)
   /\ pc' = [pc EXCEPT ![r] = IF GatePasses THEN "claim read" ELSE "refused"]
-  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed>>
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed, claims>>
 
-\* The claim edit returned without an error: emit claim claimed:true.
+\* The claim edit returned without an error: on to the claim comment.
 ClaimSucceeds(r) ==
   /\ pc[r] = "claim edit" /\ todo[r] = {} /\ ~failed[r]
-  /\ claimed' = [claimed EXCEPT ![r] = TRUE]
-  /\ pc' = [pc EXCEPT ![r] = "agent"]
-  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr>>
+  /\ pc' = [pc EXCEPT ![r] = "claim comment"]
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed, claims>>
+
+\* `gh issue comment` posts the claim comment. If it fails (it may still have
+\* landed), the run refuses with no Hand-back and no cleanup.
+ClaimComments(r) ==
+  /\ pc[r] = "claim comment"
+  /\ \/ /\ claims' = Append(claims, r)
+        /\ pc' = [pc EXCEPT ![r] = "tiebreak"]
+     \/ /\ TiebreakCanFail
+        /\ claims' \in {claims, Append(claims, r)}
+        /\ pc' = [pc EXCEPT ![r] = "refused"]
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed>>
+
+\* The timeline read-back (a retry is one later read). Lowest ID is ours: emit
+\* claim claimed:true, then finish the claim and hand back if the claim edit had failed. Another's: clean up, unassigning only under another login.
+\* The read fails or lacks our comment: refuse with no Hand-back and no cleanup.
+Tiebreak(r) ==
+  /\ pc[r] = "tiebreak"
+  /\ \/ /\ WinsTie(r)
+        /\ claimed' = [claimed EXCEPT ![r] = TRUE]
+        /\ pc' = [pc EXCEPT ![r] = IF partial[r] THEN "finish read" ELSE "agent"]
+     \/ /\ InClaims(r) /\ ~WinsTie(r)
+        /\ pc' = [pc EXCEPT ![r] = IF SameLogin THEN "lost delete" ELSE "lost read"]
+        /\ UNCHANGED claimed
+     \/ /\ ~InClaims(r) \/ TiebreakCanFail
+        /\ pc' = [pc EXCEPT ![r] = "refused"]
+        /\ UNCHANGED claimed
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claims>>
+
+\* The loser's `gh issue edit --remove-assignee @me` is done; a failure only warns.
+LostEditDone(r) ==
+  /\ pc[r] = "lost edit" /\ todo[r] = {}
+  /\ pc' = [pc EXCEPT ![r] = "lost delete"]
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed, claims>>
+
+\* The loser deletes its claim comment (a failure only warns) and refuses.
+LostDeletes(r) ==
+  /\ pc[r] = "lost delete"
+  /\ \/ claims' = SelectSeq(claims, LAMBDA c : c # r)
+     \/ TiebreakCanFail /\ claims' = claims
+  /\ pc' = [pc EXCEPT ![r] = "refused"]
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed>>
+
+\* The winner of a partial claim has removed ready-for-agent (a failure only
+\* warns), so its Hand-back's re-add is a label event: on to the Hand-back.
+FinishDone(r) ==
+  /\ pc[r] = "finish edit" /\ todo[r] = {}
+  /\ pc' = [pc EXCEPT ![r] = "claimed, failed"]
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed, claims>>
 
 \* The claim edit threw: a call failed, or gh timed out after all of them landed.
 ClaimThrows(r) ==
   /\ pc[r] = "claim edit" /\ todo[r] = {} /\ (failed[r] \/ ClaimCanFail)
   /\ pc' = [pc EXCEPT ![r] = "read-back"]
-  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed>>
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed, claims>>
 
-\* claimLanded(): one read. Landed, or the read failed (counts as landed): emit
-\* claimed:true and go to the Hand-back with partialClaim. Else refuse.
+\* claimLanded(): one read. Landed, or the read failed (counts as landed): on to
+\* the claim comment with partialClaim. Else refuse.
 ReadBack(r) ==
   /\ pc[r] = "read-back"
   /\ \/ /\ ClaimLanded(r) \/ ClaimCanFail
-        /\ claimed' = [claimed EXCEPT ![r] = TRUE]
         /\ partial' = [partial EXCEPT ![r] = TRUE]
-        /\ pc' = [pc EXCEPT ![r] = "claimed, failed"]
+        /\ pc' = [pc EXCEPT ![r] = "claim comment"]
      \/ /\ ~ClaimLanded(r)
         /\ pc' = [pc EXCEPT ![r] = "refused"]
-        /\ UNCHANGED <<claimed, partial>>
-  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, hbPr>>
+        /\ UNCHANGED partial
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, hbPr, claimed, claims>>
 
 \* The agent pushes and opens its PR; the run ends with the issue still claimed.
 AgentOpensPr(r) ==
   /\ pc[r] = "agent" /\ AgentOutlastsGhCalls(r)
   /\ prOpen' = TRUE
   /\ pc' = [pc EXCEPT ![r] = "pr opened"]
-  /\ UNCHANGED <<labels, assignees, snap, todo, failed, partial, hbPr, claimed>>
+  /\ UNCHANGED <<labels, assignees, snap, todo, failed, partial, hbPr, claimed, claims>>
 
 \* The agent marks itself blocked (prompts/work-issue.md): it gives the issue up.
 AgentBlocks(r) ==
   /\ pc[r] = "agent" /\ AgentOutlastsGhCalls(r)
   /\ claimed' = [claimed EXCEPT ![r] = FALSE]
   /\ pc' = [pc EXCEPT ![r] = "block read"]
-  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr>>
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claims>>
 
 BlockDone(r) ==
   /\ pc[r] = "block edit" /\ todo[r] = {}
   /\ pc' = [pc EXCEPT ![r] = "blocked"]
-  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed>>
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed, claims>>
 
 \* The run failed past the claim. handBack() starts: newestPr().
 HandBackReadsPr(r) ==
@@ -171,7 +233,7 @@ HandBackReadsPr(r) ==
   /\ claimed' = [claimed EXCEPT ![r] = FALSE]
   /\ hbPr' = [hbPr EXCEPT ![r] = prOpen]
   /\ pc' = [pc EXCEPT ![r] = "hand-back labels"]
-  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial>>
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, claims>>
 
 \* handBack(): reads the labels, then picks its branch.
 HandBackReadsLabels(r) ==
@@ -179,12 +241,12 @@ HandBackReadsLabels(r) ==
   /\ pc' = [pc EXCEPT ![r] = IF hbPr[r] THEN "left claimed"
                              ELSE IF HandBackUndoes(r) THEN "hand-back read"
                              ELSE "left as is"]
-  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed>>
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed, claims>>
 
 HandBackDone(r) ==
   /\ pc[r] = "hand-back edit" /\ todo[r] = {}
   /\ pc' = [pc EXCEPT ![r] = IF failed[r] THEN "hand-back failed" ELSE "handed back"]
-  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed>>
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claimed, claims>>
 
 \* One of handBack()'s reads fails: "Reset it by hand".
 HandBackReadFails(r) ==
@@ -192,7 +254,7 @@ HandBackReadFails(r) ==
   /\ pc[r] \in {"agent", "claimed, failed", "hand-back labels", "hand-back read"}
   /\ claimed' = [claimed EXCEPT ![r] = FALSE]
   /\ pc' = [pc EXCEPT ![r] = "hand-back failed"]
-  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr>>
+  /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claims>>
 
 AllEnded == \A r \in Runs : pc[r] \in Ended
 Finished == AllEnded /\ UNCHANGED vars
@@ -208,8 +270,9 @@ Init ==
   /\ partial = [r \in Runs |-> FALSE]
   /\ hbPr = [r \in Runs |-> FALSE]
   /\ claimed = [r \in Runs |-> FALSE]
+  /\ claims = <<>>
 
-Calls == ClaimEdit \cup HandBackEdit \cup BlockEdit
+Calls == ClaimEdit \cup HandBackEdit \cup BlockEdit  \* the loser's "unassign" is in HandBackEdit
 
 Next ==
   \/ \E r \in Runs : Gate(r)
@@ -217,6 +280,11 @@ Next ==
   \/ \E r \in Runs, call \in Calls : CallLands(r, call)
   \/ \E r \in Runs, call \in Calls : CallFails(r, call)
   \/ \E r \in Runs : ClaimSucceeds(r)
+  \/ \E r \in Runs : ClaimComments(r)
+  \/ \E r \in Runs : Tiebreak(r)
+  \/ \E r \in Runs : LostEditDone(r)
+  \/ \E r \in Runs : LostDeletes(r)
+  \/ \E r \in Runs : FinishDone(r)
   \/ \E r \in Runs : ClaimThrows(r)
   \/ \E r \in Runs : ReadBack(r)
   \/ \E r \in Runs : AgentOpensPr(r)
