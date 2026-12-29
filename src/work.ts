@@ -166,9 +166,10 @@ function keptWork(clone: string, branch: string, dirty: boolean) {
  * Gate and comments why on it. Leaves the issue alone if its PR is open or it lost agent:working
  * (the agent marked itself blocked, or a human took over), unless `partialClaim`: a claim edit that
  * failed partway may never have added agent:working, and no agent ran to remove it. Returns one line for the dev; if a step
- * fails, the line still names the failure and says what to finish by hand.
+ * fails, the line still names the failure and says what to finish by hand. `alert` is the part of the reason
+ * the dev must act on before a rerun: the line carries it even when the comment has the reason.
  */
-function handBack(failure: RunFailure, { clone, repo, issue, branch, signature, env, partialClaim }: { clone: string; repo: string; issue: string; branch: string; signature: string; env: Record<string, string | undefined>; partialClaim: boolean }) {
+function handBack(failure: RunFailure, { clone, repo, issue, branch, signature, env, partialClaim, alert }: { clone: string; repo: string; issue: string; branch: string; signature: string; env: Record<string, string | undefined>; partialClaim: boolean; alert: string }) {
   const resets = failure.kind === "usage-limit" ? failure.resets : undefined;
   const heading = failure.agent ? "Agent run failed" : "Run failed after claiming";
   const lead = resets ? `usage limit hit, resets ${resets}.` : `${heading.toLowerCase()}.`;
@@ -208,7 +209,7 @@ function handBack(failure: RunFailure, { clone, repo, issue, branch, signature, 
     // The comment would have carried the reason: show it here instead.
     return `${lead} #${issue} ${status}, but commenting on it failed: ${(error as Error).message.trim()}\n${failure.reason}\n${next}`;
   }
-  return `${lead} #${issue} ${status}; ${kept}. ${next}`;
+  return `${lead} #${issue} ${status}; ${kept}. ${next}${alert}`;
 }
 
 function stopOn<T extends object>(result: T | Stop): T {
@@ -425,8 +426,9 @@ export async function work(args: readonly string[], env: Record<string, string |
     // The edit may have left ready-for-agent on, and then the Hand-back's re-add makes no label event
     // to outdate this run's claim comment: the next run would lose the tie to it.
     // If the removal fails, the reason has to say so: the dev line and the Hand-back comment would call for a rerun that can't win.
-    const stale = cleanUp(`remove ready-for-agent from #${issue}`, ["issue", "edit", issue, "--repo", repo, "--remove-label", "ready-for-agent"]) ? "" : `\nready-for-agent may still be on #${issue}, and then claim comment ${ours.id} wins every later tie: delete it before a rerun.`;
-    return failedAfterClaim({ kind: "other", agent: false, reason: `claiming #${issue} failed partway: ${partialClaim}${stale}`, dirty: false }, {}, { partialClaim: true });
+    const removed = cleanUp(`remove ready-for-agent from #${issue}`, ["issue", "edit", issue, "--repo", repo, "--remove-label", "ready-for-agent"]);
+    const alert = removed ? "" : `\nready-for-agent may still be on #${issue}, and then claim comment ${ours.id} wins every later tie: delete it before a rerun.`;
+    return failedAfterClaim({ kind: "other", agent: false, reason: `claiming #${issue} failed partway: ${partialClaim}${alert}`, dirty: false }, {}, { partialClaim: true, alert });
   }
 
   // Set once the sandbox is closed: Sandcastle kept its worktree for uncommitted changes.
@@ -445,11 +447,12 @@ export async function work(args: readonly string[], env: Record<string, string |
    * when that converts. In --events mode the Frontend hands the issue back, so the result keeps the plain
    * reason and adds the kept work; otherwise the factory hands it back and the reason is its line.
    * `partialClaim`: the claim edit itself failed, so the Hand-back mustn't wait for agent:working.
+   * `alert`: the end of the reason that the Hand-back's line must keep.
    */
-  function failedAfterClaim(failure: RunFailure, log: { log?: string } = {}, { partialClaim = false } = {}): ResultEvent {
+  function failedAfterClaim(failure: RunFailure, log: { log?: string } = {}, { partialClaim = false, alert = "" } = {}): ResultEvent {
     const at = failure.kind === "usage-limit" ? resetsAt(failure.resets, new Date()) : undefined;
     const usage = { ...(failure.kind === "usage-limit" ? { resets: failure.resets } : {}), ...(at ? { resetsAt: at } : {}) };
-    if (!deps.events) return { type: "result", outcome: "failed", reason: handBack(failure, { clone, repo, issue, branch, signature: plan.target.signature, env: ghEnv, partialClaim }), ...log, ...usage };
+    if (!deps.events) return { type: "result", outcome: "failed", reason: handBack(failure, { clone, repo, issue, branch, signature: plan.target.signature, env: ghEnv, partialClaim, alert }), ...log, ...usage };
     const { kept, any } = keptWork(clone, branch, failure.dirty);
     return { type: "result", outcome: "failed", reason: failure.reason, ...log, ...usage, ...(any ? { kept } : {}) };
   }

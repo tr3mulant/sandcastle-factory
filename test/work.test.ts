@@ -36,12 +36,13 @@ exit 0
  * Saves a comment to $FAKE_DIR/comment, but a claim comment to the timeline: $FAKE_DIR/timeline/<n>, one event each in order of n,
  * where a comment's n is its ID (from 101 up, in timeline/next); the timeline API prints them as one page, through its --jq.
  * FAKE_GH_FAIL=1 fails every call like no network; FAKE_GH_FAIL_CMD="issue edit" (or that in $FAKE_DIR/fail-cmd) fails just that one;
- * that in $FAKE_DIR/fail-once fails it once.
+ * that in $FAKE_DIR/fail-once fails it once; a number in $FAKE_DIR/fail-edits fails that many "issue edit" calls, the first ones.
  */
 const FAKE_GH = `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_DIR/gh-calls"
 printf 'call gh %s\\n' "$*" >> "$FAKE_DIR/trace"
 if [ "$1 $2" = "$(cat "$FAKE_DIR/fail-once" 2>/dev/null)" ]; then rm "$FAKE_DIR/fail-once"; echo "fake gh failed" >&2; exit 1; fi
+if [ "$1 $2" = "issue edit" ] && [ "$(cat "$FAKE_DIR/fail-edits" 2>/dev/null || echo 0)" -gt 0 ]; then echo $(( $(cat "$FAKE_DIR/fail-edits") - 1 )) > "$FAKE_DIR/fail-edits"; echo "fake gh failed" >&2; exit 1; fi
 if [ -n "\${FAKE_GH_FAIL:-}" ] || [ "$1 $2" = "\${FAKE_GH_FAIL_CMD:-$(cat "$FAKE_DIR/fail-cmd" 2>/dev/null)}" ]; then echo "fake gh failed" >&2; exit 1; fi
 prev=; jq=; for a; do if [ "$prev" = --jq ]; then jq=$a; fi; prev=$a; done
 t=$FAKE_DIR/timeline
@@ -823,11 +824,21 @@ test("a claim edit that failed partway takes ready-for-agent off before the Hand
 });
 
 test("a partial claim that can't take ready-for-agent off says to delete its claim comment before a rerun", async () => {
-  const s = setup({ "composer.json": composerJson });
-  writeFileSync(join(s.fake, "fail-cmd"), "issue edit");
-  let result: ResultEvent | undefined;
-  await logged(async () => (result = await s.work()));
-  assert.match(result?.outcome === "failed" ? result.reason : "", /claim comment 101 wins every later tie: delete it before a rerun\./);
+  const alert = /claim comment 101 wins every later tie: delete it before a rerun\./;
+  // The Hand-back's edit fails too, then succeeds: the dev's line carries the alert either way.
+  for (const failing of [["fail-cmd", "issue edit"], ["fail-edits", "2"]]) {
+    const s = setup({ "composer.json": composerJson });
+    writeFileSync(join(s.fake, failing[0]), failing[1]);
+    let result: ResultEvent | undefined;
+    await logged(async () => (result = await s.work()));
+    const reason = result?.outcome === "failed" ? result.reason : "";
+    assert.match(reason, alert, failing[0]);
+    assert.equal(reason.match(new RegExp(alert, "g"))?.length, 1, failing[0]);
+    if (failing[0] === "fail-edits") {
+      assert.match(reason, /#7 handed back;/);
+      assert.match(s.faked("comment"), alert);
+    }
+  }
 });
 
 const READY = { event: "labeled", label: { name: "ready-for-agent" } };
