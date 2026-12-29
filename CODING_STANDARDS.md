@@ -31,6 +31,6 @@ Prettier, with its defaults, owns formatting. Run `npm run format` before you co
 
 oxlint owns the lint rules, configured in `.oxlintrc.json`. Fix a finding in the code. A new disable comment or rule change needs a reason in the PR.
 
-ShellCheck covers every `.sh` file.
+ShellCheck covers every `.sh` file. CI decides what passes: it runs the version its pinned runner image ships (0.11.0 on `ubuntu-26.04`, set in `.github/workflows/ci.yml`). Install that version to run `npm run lint:sh` locally.
 
 No tool enforces the other rules in this file, such as TSDoc on exported declarations and where a type lives. Review does.
