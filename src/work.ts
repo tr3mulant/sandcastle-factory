@@ -37,6 +37,7 @@ import {
 import { agentLog, buildLog, pruneLogs } from "./logs.ts";
 import { resetsAt, runFailure, type RunFailure } from "./run-failure.ts";
 import { installScript, mergePackageList, planRun } from "./run-plan.ts";
+import { branchName, LABELS, lockPath } from "./state.ts";
 import { isStop, type Stop } from "./stop.ts";
 import { parseTarget } from "./target.ts";
 
@@ -93,13 +94,13 @@ const COMPLETION_SIGNAL = "<promise>COMPLETE</promise>";
 type Claim = { id: number; run: string; login: string };
 
 /** Starts a claim comment's marker line; the run ID and ` -->` follow. */
-const CLAIM_MARKER = "<!-- factory-claim ";
+export const CLAIM_MARKER = "<!-- factory-claim ";
 
 /**
  * The issue timeline's --jq, run on each page: one JSON line per ready-for-agent label (`{}`) and
  * per claim comment (a Claim), in order, so the output stays small.
  */
-const CLAIMS = `.[] | if .event == "labeled" and .label.name == "ready-for-agent" then {} elif .event == "commented" then (.body // "" | split("\\n")[] | capture("^${CLAIM_MARKER}(?<run>[0-9a-f-]+) -->$")) as {$run} | {id, run: $run, login: .user.login} else empty end | tojson`;
+export const CLAIMS = `.[] | if .event == "labeled" and .label.name == "${LABELS.ready}" then {} elif .event == "commented" then (.body // "" | split("\\n")[] | capture("^${CLAIM_MARKER}(?<run>[0-9a-f-]+) -->$")) as {$run} | {id, run: $run, login: .user.login} else empty end | tojson`;
 
 /**
  * True when every commit on `branch` is in the PR's head, so deleting the branch loses nothing.
@@ -226,12 +227,12 @@ function pruneBranches(
         clone,
         "for-each-ref",
         "--format=%(refname:short) %(worktreepath)",
-        "refs/heads/agent/",
+        `refs/heads/${branchName("*")}`,
       ],
       { encoding: "utf8", stdio: "pipe", timeout: lease(LIMITS.local) },
     );
   } catch (error) {
-    return warn("can't list agent/* branches", error);
+    return warn(`can't list ${branchName("*")} branches`, error);
   }
   for (const line of refs.split("\n")) {
     const [branch, worktree] = line.split(" ");
@@ -342,7 +343,7 @@ function handBack(
         `left claimed (PR #${pr.number} is open)`,
         `Review PR #${pr.number}.`,
       ];
-    } else if (partialClaim || labels.some((l) => l.name === "agent:working")) {
+    } else if (partialClaim || labels.some((l) => l.name === LABELS.working)) {
       gh(env, [
         "issue",
         "edit",
@@ -352,20 +353,20 @@ function handBack(
         "--remove-assignee",
         "@me",
         "--remove-label",
-        "agent:working",
+        LABELS.working,
         "--add-label",
-        "ready-for-agent",
+        LABELS.ready,
       ]);
       [status, next] = ["handed back", rerun];
     } else {
       [status, next] = [
-        "left as is (no agent:working label)",
-        "The Claim Gate takes it again once it is ready-for-agent.",
+        `left as is (no ${LABELS.working} label)`,
+        `The Claim Gate takes it again once it is ${LABELS.ready}.`,
       ];
     }
   } catch (error) {
     // Nor will the comment carry the reason: show it here.
-    return `${lead} Handing #${issue} back failed: ${(error as Error).message.trim()}\n${failure.reason}\nReset it by hand: unassign it, remove agent:working, add ready-for-agent. ${rerun}`;
+    return `${lead} Handing #${issue} back failed: ${(error as Error).message.trim()}\n${failure.reason}\nReset it by hand: unassign it, remove ${LABELS.working}, add ${LABELS.ready}. ${rerun}`;
   }
 
   try {
@@ -470,9 +471,8 @@ export async function work(
   };
   // Two runs on one Target Repo share its clone, and two clones or fetches into it at once fail.
   // flock(1) locks the open file description this process shares with it, so the lock stays held after flock exits.
-  const locks = at(".repos/.locks");
-  mkdirSync(locks, { recursive: true });
-  const lockFile = join(locks, tag);
+  const lockFile = at(lockPath(tag));
+  mkdirSync(dirname(lockFile), { recursive: true });
   const lock = openSync(lockFile, "a");
   try {
     try {
@@ -543,7 +543,7 @@ export async function work(
   );
   const { issue, fresh, freshCommand } = plan.target;
   logContext({ issue });
-  const branch = `agent/issue-${issue}`;
+  const branch = branchName(issue);
 
   // Docker's layer cache decides what rebuilds. One identical retry heals network glitches.
   // Output goes to a log of its own, never into memory, which the retry overwrites; a second failure shows its end.
@@ -634,7 +634,7 @@ export async function work(
     gh(ghEnv, [
       "label",
       "create",
-      "agent:working",
+      LABELS.working,
       "--repo",
       repo,
       "--color",
@@ -656,9 +656,9 @@ export async function work(
       "--add-assignee",
       "@me",
       "--add-label",
-      "agent:working",
+      LABELS.working,
       "--remove-label",
-      "ready-for-agent",
+      LABELS.ready,
     ]);
   let partialClaim: string | undefined;
   try {
@@ -778,18 +778,18 @@ export async function work(
     // The edit may have left ready-for-agent on, and then the Hand-back's re-add makes no label event
     // to outdate this run's claim comment: the next run would lose the tie to it.
     // If the removal fails, the reason has to say so: the dev line and the Hand-back comment would call for a rerun that can't win.
-    const removed = cleanUp(`remove ready-for-agent from #${issue}`, [
+    const removed = cleanUp(`remove ${LABELS.ready} from #${issue}`, [
       "issue",
       "edit",
       issue,
       "--repo",
       repo,
       "--remove-label",
-      "ready-for-agent",
+      LABELS.ready,
     ]);
     const alert = removed
       ? ""
-      : `\nready-for-agent may still be on #${issue}, and then claim comment ${ours.id} wins every later tie: delete it before a rerun.`;
+      : `\n${LABELS.ready} may still be on #${issue}, and then claim comment ${ours.id} wins every later tie: delete it before a rerun.`;
     return failedAfterClaim(
       {
         kind: "other",
@@ -887,8 +887,7 @@ export async function work(
       if (assignees.some((a) => a.login === me)) return true;
       const has = (name: string) => labels.some((l) => l.name === name);
       return (
-        assignees.length === 0 &&
-        (has("agent:working") || !has("ready-for-agent"))
+        assignees.length === 0 && (has(LABELS.working) || !has(LABELS.ready))
       );
     } catch {
       return true;
@@ -912,8 +911,8 @@ export async function work(
       const has = (name: string) => labels.some((l) => l.name === name);
       return (
         assignees.some((a) => a.login === login) &&
-        has("agent:working") &&
-        !has("ready-for-agent")
+        has(LABELS.working) &&
+        !has(LABELS.ready)
       );
     } catch {
       return true;
@@ -1085,7 +1084,7 @@ export async function work(
         ]);
         blocked = (
           JSON.parse(json) as { labels: { name: string }[] }
-        ).labels.some((l) => l.name === "ready-for-human");
+        ).labels.some((l) => l.name === LABELS.human);
       } catch (error) {
         return failedAfterClaim(
           {
