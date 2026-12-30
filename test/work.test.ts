@@ -1,7 +1,7 @@
 // work() against real git and fake docker, devcontainer and Sandcastle sandbox: no daemon, network or tokens.
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -2420,6 +2420,47 @@ test("--events: a clone that hangs past FACTORY_CLONE_TIMEOUT fails the run with
     result.outcome === "failed" ? result.reason : "",
     /git timed out after 1 s: set FACTORY_CLONE_TIMEOUT \(seconds\)/,
   );
+});
+
+test("a run that can't get the repo lock within FACTORY_CLONE_TIMEOUT stops before it clones or fetches", async () => {
+  const s = setup(
+    { "composer.json": composerJson },
+    { env: { FACTORY_CLONE_TIMEOUT: "1" } },
+  );
+  const locks = join(s.root, ".repos/.locks");
+  const lockFile = join(locks, "acme__widget-api");
+  const held = join(s.fake, "held");
+  mkdirSync(locks, { recursive: true });
+  // Another run, holding the lock in one process, so killing it frees the lock.
+  const other = spawn(
+    "sh",
+    [
+      "-c",
+      'exec 9>>"$1"; flock 9; : > "$2"; exec sleep 30',
+      "sh",
+      lockFile,
+      held,
+    ],
+    { stdio: "ignore" },
+  );
+  try {
+    while (!existsSync(held)) await new Promise((done) => setTimeout(done, 10));
+    await assert.rejects(
+      s.work(),
+      (e: Error) =>
+        e instanceof StopError &&
+        e.message ===
+          `another run on acme/widget-api holds ${lockFile}; gave up after 1 s: set FACTORY_CLONE_TIMEOUT (seconds) to wait longer`,
+    );
+    const trace = readFileSync(join(s.fake, "trace"), {
+      encoding: "utf8",
+      flag: "a+",
+    });
+    assert.doesNotMatch(trace, /^call git .*\b(clone|fetch)\b/m);
+    assert.ok(!existsSync(join(s.fake, "gh-calls")));
+  } finally {
+    other.kill();
+  }
 });
 
 test("a FACTORY_CLONE_TIMEOUT or FACTORY_BUILD_TIMEOUT that isn't whole seconds up to a day stops the run before any gh call", async () => {
