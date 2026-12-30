@@ -7,12 +7,6 @@ import { parseTarget, type Target } from "./target.ts";
 
 export { mergePackageList } from "./package-list.ts";
 
-/**
- * A file the factory shares with the sandbox: its path on the host (relative to the factory
- * checkout) and inside the sandbox.
- */
-type Shared = { host: string; sandbox: string };
-
 /** What one run needs: the output of {@link planRun}. */
 export type RunPlan = {
   target: Target;
@@ -40,14 +34,20 @@ export type RunPlan = {
     packages: string[];
   };
   run: {
-    /** Cleared each run, mounted into the sandbox; add-package records into it. */
-    dir: Shared;
+    /**
+     * Where each run's own dir goes on the host, as <dirs>/<run ID> (relative to the factory checkout).
+     * Outside the build context, and keyed by run ID, so no run touches another's; a run removes its own when it ends.
+     */
+    dirs: string;
 
-    /** The packages the agent added with add-package. */
-    record: Shared;
+    /** Where the sandbox sees the run's dir; add-package records into it. */
+    mount: string;
 
-    /** Each failed dependency install's output, for the prompt. */
-    installFailed: Shared;
+    /** File name, in the run's dir: the packages the agent added with add-package. */
+    record: string;
+
+    /** File name, in the run's dir: each failed dependency install's output, for the prompt. */
+    installFailed: string;
 
     /** One dependency install per detected Stack, run once the sandbox is up. */
     installCommands: string[];
@@ -127,11 +127,6 @@ export function planRun(
   const factoryLayer = read(FACTORY_LAYER);
   if (factoryLayer === undefined)
     return { stop: `${FACTORY_LAYER} is missing from the factory checkout` };
-  const dir = { host: `${overrides}/.run`, sandbox: RUN_MOUNT };
-  const shared = (name: string) => ({
-    host: `${dir.host}/${name}`,
-    sandbox: `${dir.sandbox}/${name}`,
-  });
   return {
     target,
     base: { source: base.source, devcontainer: base.devcontainer },
@@ -144,9 +139,10 @@ export function planRun(
       packages,
     },
     run: {
-      dir,
-      record: shared(RUN_RECORD),
-      installFailed: shared(INSTALL_FAILED),
+      dirs: `.runs/${tag}`,
+      mount: RUN_MOUNT,
+      record: RUN_RECORD,
+      installFailed: INSTALL_FAILED,
       installCommands: detected.flatMap((d) => d.install ?? []),
       claimGate: `if ([.labels[].name] | index("ready-for-agent")) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ready-for-agent, or is already assigned") end`,
     },

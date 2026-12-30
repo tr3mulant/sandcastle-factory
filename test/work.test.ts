@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import type {
   CreateSandboxOptions,
   Sandbox,
@@ -518,17 +518,123 @@ test("S1: the devcontainer workspace includes export-ignored files", async () =>
   );
 });
 
-test("M2: the previous run's .run/ isn't sent to the next build", async () => {
+test("M2: the run dir mounted into the sandbox is outside the image build context", async () => {
   const s = setup({ "composer.json": composerJson });
-  mkdirSync(join(s.root, ".overrides/acme__widget-api/.run"), {
-    recursive: true,
-  });
-  writeFileSync(
-    join(s.root, ".overrides/acme__widget-api/.run/left-over"),
-    "x",
+  await logged(() => s.work());
+  const mounted = s.mounted();
+  const context = s.calls()[0].split(" ").at(-1)!;
+  assert.match(s.calls()[0], /^docker build /);
+  const inside = relative(context, mounted);
+  assert.ok(
+    inside.startsWith("..") || isAbsolute(inside),
+    `${mounted} is in ${context}`,
   );
-  await s.work();
-  assert.doesNotMatch(s.faked("docker.1.context"), /left-over/);
+});
+
+/**
+ * While run A's agent works on #7, with a recorded package and a file of its own in its run dir, run B starts on
+ * `issue` in the same factory checkout and ends. Returns what B did, A's run dir as A's agent sees it after B, and
+ * the Package List once A ends.
+ */
+async function overlap(issue: string) {
+  const s = setup({ "composer.json": composerJson });
+  openPr(s, "agent/issue-7");
+  openPr(s, "agent/issue-8");
+  let b: ResultEvent | Error | undefined;
+  let after: { files: string[]; record: string } | undefined;
+  let agents = 0;
+  s.box.run = async () => {
+    if (agents++) return RETURNED; // B's agent.
+    const dir = s.mounted();
+    writeFileSync(join(dir, "packages-added"), "libpng-dev\n");
+    writeFileSync(join(dir, "scratch"), "x");
+    // The fake has one timeline for every issue: a fresh ready-for-agent stands in for #8's own, so A's claim doesn't count there.
+    if (issue !== "7") s.relabel();
+    b = await s.workOn(issue).catch((e: Error) => e);
+    after = {
+      files: readdirSync(dir).sort(),
+      record: readFileSync(join(dir, "packages-added"), "utf8"),
+    };
+    return RETURNED;
+  };
+  let a: ResultEvent | undefined;
+  await logged(async () => (a = await s.work()));
+  return {
+    a: a!,
+    b: b!,
+    bRan: agents === 2,
+    after: after!,
+    packages: readFileSync(
+      join(s.root, ".overrides/acme__widget-api/packages"),
+      "utf8",
+    ),
+  };
+}
+
+/** An open PR from `branch` of acme/widget-api, so a run on it ends pr_opened. */
+function openPr(s: ReturnType<typeof setup>, branch: string) {
+  mkdirSync(dirname(join(s.fake, "prs", branch)), { recursive: true });
+  writeFileSync(
+    join(s.fake, "prs", branch),
+    JSON.stringify([
+      {
+        number: 12,
+        state: "OPEN",
+        url: "https://github.com/acme/widget-api/pull/12",
+        headRepositoryOwner: { login: "acme" },
+      },
+    ]),
+  );
+}
+
+test("a run on another issue of the same repo leaves a live run's dir alone", async () => {
+  const r = await overlap("8");
+  assert.ok(r.bRan, "B ran its agent");
+  assert.equal(r.b instanceof Error ? r.b.stack : r.b.outcome, "pr_opened");
+  assert.deepEqual(r.after, {
+    files: ["packages-added", "scratch"],
+    record: "libpng-dev\n",
+  });
+  assert.equal(r.a.outcome, "pr_opened");
+  assert.equal(r.packages, "libpng-dev\n");
+});
+
+test("a run on the same issue that loses the claim leaves the live run's dir alone", async () => {
+  const r = await overlap("7");
+  assert.ok(r.b instanceof StopError && r.b.message === "claim refused");
+  assert.ok(!r.bRan, "B never ran its agent");
+  assert.deepEqual(r.after, {
+    files: ["packages-added", "scratch"],
+    record: "libpng-dev\n",
+  });
+  assert.equal(r.a.outcome, "pr_opened");
+  assert.equal(r.packages, "libpng-dev\n");
+});
+
+test("a run removes its run dir when it ends, whether its agent opened a PR or failed", async () => {
+  for (const fails of [false, true]) {
+    const s = setup({ "composer.json": composerJson });
+    openPr(s, "agent/issue-7");
+    let dir = "";
+    s.box.run = () => {
+      dir = s.mounted();
+      writeFileSync(join(dir, "packages-added"), "libpng-dev\n");
+      if (fails) throw new Error("agent crashed");
+      return RETURNED;
+    };
+    let result: ResultEvent | undefined;
+    await logged(async () => (result = await s.work()));
+    assert.equal(result!.outcome, fails ? "failed" : "pr_opened");
+    assert.ok(dir && !existsSync(dir), `${dir} is left behind`);
+    assert.equal(
+      readFileSync(
+        join(s.root, ".overrides/acme__widget-api/packages"),
+        "utf8",
+      ),
+      "libpng-dev\n",
+      "merged before the dir went",
+    );
+  }
 });
 
 test("M3: a build that fails twice with a Package List names the list to edit", async () => {

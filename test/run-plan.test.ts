@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import {
   installScript,
   mergePackageList,
@@ -1027,9 +1027,7 @@ test("multi-stack priority is PHP > Python > Go > Node, each later Stack copied 
 });
 
 test("the install script runs every install, leaves each failure's output for the prompt, and exits non-zero only then", () => {
-  const INSTALL_FAILED = basename(
-    plan(["acme/widget-api", "1"]).run.installFailed.sandbox,
-  );
+  const INSTALL_FAILED = plan(["acme/widget-api", "1"]).run.installFailed;
   const dir = mkdtempSync(join(tmpdir(), "install-script-"));
   assert.equal(
     spawnSync("sh", ["-c", installScript(["echo 'fine'", "true"], dir)]).status,
@@ -1059,7 +1057,7 @@ test("the install script runs every install, leaves each failure's output for th
 });
 
 const { run } = plan(["acme/widget-api", "1"]);
-const RUN_RECORD = basename(run.record.sandbox);
+const RUN_RECORD = run.record;
 
 test("the generated Dockerfile is byte-for-byte what it was before the Factory Layer moved to its own file", () => {
   const fixture: Fixture = {
@@ -1145,10 +1143,7 @@ function addPackage(
     new URL("../src/add-package.sh", import.meta.url),
     "utf8",
   );
-  writeFileSync(
-    join(dir, "add-package"),
-    script.replaceAll(run.dir.sandbox, dir),
-  );
+  writeFileSync(join(dir, "add-package"), script.replaceAll(run.mount, dir));
   try {
     execFileSync("sh", [join(dir, "add-package"), ...args], {
       env,

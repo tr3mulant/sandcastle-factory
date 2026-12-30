@@ -53,7 +53,7 @@ export type Deps = {
   /** Where Target Repos are cloned from, as <gitBaseUrl>/<owner>/<repo>.git. */
   gitBaseUrl?: string;
 
-  /** The factory checkout, holding .repos/, .overrides/, src/ and node_modules/. */
+  /** The factory checkout, holding .repos/, .overrides/, .runs/, src/ and node_modules/. */
   root?: string;
 
   /** The folder of every log the run writes: .logs/ in the factory checkout. main points the factory log at it too. */
@@ -574,14 +574,6 @@ export async function work(
     }
   }
 
-  // The run's record of packages the agent added with add-package, starting empty. Cleared before
-  // any build: .run/ sits in the build context, and the last run's agent could leave anything there.
-  const runDir = at(plan.run.dir.host);
-  const record = at(plan.run.record.host);
-  rmSync(runDir, { recursive: true, force: true });
-  mkdirSync(runDir, { recursive: true });
-  writeFileSync(record, "");
-
   emit({ type: "message", level: "info", text: plan.base.source });
   // Self-update pulls code, not dependencies: say so rather than report a failed build.
   const devcontainer = at("node_modules/.bin/devcontainer");
@@ -951,6 +943,8 @@ export async function work(
         rmSync(scratch, { recursive: true, force: true });
       }
     }
+    // The build context, and where the Package List merge writes, even with no Overrides yet.
+    mkdirSync(at(plan.image.context), { recursive: true });
     build(
       plan.image.name,
       "docker",
@@ -983,36 +977,46 @@ export async function work(
       },
     );
 
+    // This run's own dir, mounted into the sandbox, with the record of packages the agent added
+    // with add-package, starting empty. Keyed by the claim's run ID, so no other run touches it.
+    const runDir = at(`${plan.run.dirs}/${run}`);
+    const record = join(runDir, plan.run.record);
+    mkdirSync(runDir, { recursive: true });
     let result: SandboxRunResult;
     try {
-      result = await runAgent();
+      writeFileSync(record, "");
+      result = await runAgent(runDir);
     } finally {
-      // Also after failed or blocked runs, so the next image keeps what this one was missing.
-      // The agent can replace the record with a symlink (to a host file, /dev/zero, ...): read only a regular file.
-      const isFile = lstatSync(record, { throwIfNoEntry: false })?.isFile();
-      if (!isFile)
-        emit({
-          type: "message",
-          level: "warning",
-          text: `not merging ${record}: it isn't a regular file`,
-        });
-      const merged = mergePackageList(
-        read(plan.image.packageList) ?? "",
-        isFile ? readFileSync(record, "utf8") : "",
-      );
-      for (const name of merged.rejected)
-        emit({
-          type: "message",
-          level: "warning",
-          text: `not added to Package List, not an apt package name: ${JSON.stringify(name)}`,
-        });
-      if (merged.added.length) {
-        writeFileSync(at(plan.image.packageList), merged.list);
-        emit({
-          type: "message",
-          level: "info",
-          text: `added to Package List: ${merged.added.join(" ")}`,
-        });
+      try {
+        // Also after failed or blocked runs, so the next image keeps what this one was missing.
+        // The agent can replace the record with a symlink (to a host file, /dev/zero, ...): read only a regular file.
+        const isFile = lstatSync(record, { throwIfNoEntry: false })?.isFile();
+        if (!isFile)
+          emit({
+            type: "message",
+            level: "warning",
+            text: `not merging ${record}: it isn't a regular file`,
+          });
+        const merged = mergePackageList(
+          read(plan.image.packageList) ?? "",
+          isFile ? readFileSync(record, "utf8") : "",
+        );
+        for (const name of merged.rejected)
+          emit({
+            type: "message",
+            level: "warning",
+            text: `not added to Package List, not an apt package name: ${JSON.stringify(name)}`,
+          });
+        if (merged.added.length) {
+          writeFileSync(at(plan.image.packageList), merged.list);
+          emit({
+            type: "message",
+            level: "info",
+            text: `added to Package List: ${merged.added.join(" ")}`,
+          });
+        }
+      } finally {
+        rmSync(runDir, { recursive: true, force: true });
       }
     }
 
@@ -1066,7 +1070,7 @@ export async function work(
   }
 
   /** The agent run, one Step at a time, each announced and leased: start the sandbox, install, run the agent, close the sandbox whatever happened. */
-  async function runAgent(): Promise<SandboxRunResult> {
+  async function runAgent(runDir: string): Promise<SandboxRunResult> {
     step("sandbox");
     let sandbox: Sandbox;
     try {
@@ -1086,7 +1090,7 @@ export async function work(
             GH_TOKEN: plan.target.ghToken,
             CLAUDE_CODE_OAUTH_TOKEN: plan.target.claudeToken,
           },
-          mounts: [{ hostPath: runDir, sandboxPath: plan.run.dir.sandbox }],
+          mounts: [{ hostPath: runDir, sandboxPath: plan.run.mount }],
         }),
         // Lets git push over HTTPS with GH_TOKEN.
         hooks: {
@@ -1108,7 +1112,7 @@ export async function work(
         const signal = AbortSignal.timeout(step("install"));
         // A failed install never stops the run: the prompt hands INSTALL_FAILED to the agent.
         const ok = await sandbox
-          .exec(installScript(plan.run.installCommands, plan.run.dir.sandbox), {
+          .exec(installScript(plan.run.installCommands, plan.run.mount), {
             signal,
           })
           .then(
@@ -1116,7 +1120,7 @@ export async function work(
             (error) => {
               if (!signal.aborted) throw error;
               appendFileSync(
-                at(plan.run.installFailed.host),
+                join(runDir, plan.run.installFailed),
                 `install timed out after ${LIMITS.install.timeout} s\n`,
               );
               return false;
@@ -1165,8 +1169,8 @@ export async function work(
         },
         promptArgs: {
           ISSUE_NUMBER: issue,
-          PACKAGES_ADDED: plan.run.record.sandbox,
-          INSTALL_FAILED: plan.run.installFailed.sandbox,
+          PACKAGES_ADDED: `${plan.run.mount}/${plan.run.record}`,
+          INSTALL_FAILED: `${plan.run.mount}/${plan.run.installFailed}`,
           SIGNATURE: plan.target.signature,
         },
         maxIterations: 1,
