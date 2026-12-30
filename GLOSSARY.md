@@ -64,6 +64,22 @@ _Avoid_: heartbeat, keepalive, ping (those are pulses on a timer, and the factor
 One stage of the agent run, `sandbox`, `install`, `agent` or `close`, each announced to a Frontend with its own Lease. Not a build's `phase`.
 _Avoid_: phase, stage
 
+**Factory Version**:
+One commit of the factory's code with its own installed dependencies, kept beside other Factory Versions so that a run finishes on the one it started on.
+_Avoid_: release, build, install (and bare "version", which is the Frontend Protocol's first line)
+
+**State Version**:
+The number a Factory Version carries that says whether it can share a Target Repo's clone, locks, Package List and claims with another Factory Version running beside it: the same number means it can.
+_Avoid_: schema version, compat level
+
+**Drain**:
+The wait before the factory moves to a Factory Version with a different State Version: no new run starts until the runs on the old State Version have ended.
+_Avoid_: maintenance mode, freeze, lock
+
+**Launcher**:
+The one way to start a run, for a dev and for a Frontend: it picks the current Factory Version and starts the run on it.
+_Avoid_: entry script, wrapper, runner
+
 **Signature**:
 The header every issue comment and PR body the factory posts starts with, whether the agent or the factory's code wrote it. A Frontend sets it with `--signature`; otherwise the run uses the default.
 _Avoid_: footer, attribution, harbour log
