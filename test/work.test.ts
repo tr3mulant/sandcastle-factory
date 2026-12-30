@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -16,12 +17,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import type {
   CreateSandboxOptions,
   Sandbox,
   SandboxRunOptions,
 } from "@ai-hero/sandcastle";
+import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import {
   emit,
   eventsTo,
@@ -102,6 +104,9 @@ printf 'call %s\\n' "$(basename "$0") $*" >> '${trace}'
 exec '${execFileSync("sh", ["-c", `command -v ${command}`], { encoding: "utf8" }).trim()}' "$@"
 `;
 
+/** Where the agent sees its run dir. */
+const RUN_MOUNT = "/home/agent/.factory-run";
+
 // What Sandcastle's sandbox.run() returns, as far as work() reads it.
 const RETURNED = {
   commits: [],
@@ -177,6 +182,7 @@ function setup(
   const created: CreateSandboxOptions[] = [];
   const execs: string[] = [];
   const runs: SandboxRunOptions[] = [];
+  const providers: NonNullable<Parameters<typeof docker>[0]>[] = [];
   let closes = 0;
   const deps: Deps = {
     createSandbox: async (options) => {
@@ -206,6 +212,11 @@ function setup(
         },
       } as unknown as Sandbox;
     },
+    // The real provider, so a mount whose host dir doesn't exist yet still fails.
+    docker: (options) => {
+      providers.push(options!);
+      return docker(options);
+    },
     gitBaseUrl: `file://${dir}/remotes`,
     root,
     logs: join(root, ".logs"),
@@ -222,6 +233,10 @@ function setup(
   const lines: string[] = [];
   // As main does before a run's first event.
   logTo(deps.logs);
+  const workOn = (issue: string, ...args: string[]) => {
+    const go = () => work(["acme/widget-api", issue, ...args], fullEnv, deps);
+    return deps.events ? asFrontendSees(go, lines, join(fake, "trace")) : go();
+  };
   return {
     root,
     bin,
@@ -233,12 +248,13 @@ function setup(
     runs,
     closes: () => closes,
     deps,
-    work: (...args: string[]) => {
-      const go = () => work(["acme/widget-api", "7", ...args], fullEnv, deps);
-      return deps.events
-        ? asFrontendSees(go, lines, join(fake, "trace"))
-        : go();
-    },
+    work: (...args: string[]) => workOn("7", ...args),
+    workOn,
+
+    /** The host dir the last sandbox got mounted as its run dir, where add-package records. */
+    mounted: () =>
+      providers.at(-1)?.mounts?.find((m) => m.sandboxPath === RUN_MOUNT)
+        ?.hostPath ?? assert.fail("no run dir mounted"),
 
     /** Under --events, the stdout lines of the last run. */
     lines,
@@ -319,8 +335,8 @@ test("a run clones the Target Repo, builds its image and starts Sandcastle", asy
   assert.deepEqual(options.agent.env, {});
   assert.deepEqual(options.promptArgs, {
     ISSUE_NUMBER: "7",
-    PACKAGES_ADDED: "/home/agent/.factory-run/packages-added",
-    INSTALL_FAILED: "/home/agent/.factory-run/install-failed",
+    PACKAGES_ADDED: `${RUN_MOUNT}/packages-added`,
+    INSTALL_FAILED: `${RUN_MOUNT}/install-failed`,
     SIGNATURE: DEFAULT_SIGNATURE,
   });
   assert.match(String(options.promptFile), /\/prompts\/work-issue\.md$/);
@@ -362,10 +378,7 @@ test("a second run fetches instead of cloning, and merges the agent's packages i
   await s.work();
   s.relabel();
   s.box.run = () => {
-    writeFileSync(
-      join(s.root, ".overrides/acme__widget-api/.run/packages-added"),
-      "libpng-dev\n",
-    );
+    writeFileSync(join(s.mounted(), "packages-added"), "libpng-dev\n");
     return RETURNED;
   };
   await s.work();
@@ -506,17 +519,148 @@ test("S1: the devcontainer workspace includes export-ignored files", async () =>
   );
 });
 
-test("M2: the previous run's .run/ isn't sent to the next build", async () => {
+test("M2: the run dir mounted into the sandbox is outside the image build context", async () => {
   const s = setup({ "composer.json": composerJson });
-  mkdirSync(join(s.root, ".overrides/acme__widget-api/.run"), {
-    recursive: true,
-  });
-  writeFileSync(
-    join(s.root, ".overrides/acme__widget-api/.run/left-over"),
-    "x",
+  await logged(() => s.work());
+  const mounted = s.mounted();
+  const context = s.calls()[0].split(" ").at(-1)!;
+  assert.match(s.calls()[0], /^docker build /);
+  const inside = relative(context, mounted);
+  assert.ok(
+    inside.startsWith("..") || isAbsolute(inside),
+    `${mounted} is in ${context}`,
   );
-  await s.work();
-  assert.doesNotMatch(s.faked("docker.1.context"), /left-over/);
+});
+
+/**
+ * While run A's agent works on #7, with a recorded package and a file of its own in its run dir, run B starts on
+ * `issue` in the same factory checkout and ends. Returns what B did, A's run dir as A's agent sees it after B, and
+ * the Package List once A ends.
+ */
+async function overlap(issue: string) {
+  const s = setup({ "composer.json": composerJson });
+  openPr(s, "agent/issue-7");
+  openPr(s, "agent/issue-8");
+  let b: ResultEvent | Error | undefined;
+  let after: { files: string[]; record: string } | undefined;
+  let agents = 0;
+  s.box.run = async () => {
+    if (agents++) return RETURNED; // B's agent.
+    const dir = s.mounted();
+    writeFileSync(join(dir, "packages-added"), "libpng-dev\n");
+    writeFileSync(join(dir, "scratch"), "x");
+    // The fake has one timeline for every issue: a fresh ready-for-agent stands in for #8's own, so A's claim doesn't count there.
+    if (issue !== "7") s.relabel();
+    b = await s.workOn(issue).catch((e: Error) => e);
+    after = {
+      files: readdirSync(dir).sort(),
+      record: readFileSync(join(dir, "packages-added"), "utf8"),
+    };
+    return RETURNED;
+  };
+  let a: ResultEvent | undefined;
+  await logged(async () => (a = await s.work()));
+  return {
+    a: a!,
+    b: b!,
+    bRan: agents === 2,
+    after: after!,
+    packages: readFileSync(
+      join(s.root, ".overrides/acme__widget-api/packages"),
+      "utf8",
+    ),
+  };
+}
+
+/** An open PR from `branch` of acme/widget-api, so a run on it ends pr_opened. */
+function openPr(s: ReturnType<typeof setup>, branch: string) {
+  mkdirSync(dirname(join(s.fake, "prs", branch)), { recursive: true });
+  writeFileSync(
+    join(s.fake, "prs", branch),
+    JSON.stringify([
+      {
+        number: 12,
+        state: "OPEN",
+        url: "https://github.com/acme/widget-api/pull/12",
+        headRepositoryOwner: { login: "acme" },
+      },
+    ]),
+  );
+}
+
+test("a run on another issue of the same repo leaves a live run's dir alone", async () => {
+  const r = await overlap("8");
+  assert.ok(r.bRan, "B ran its agent");
+  assert.equal(r.b instanceof Error ? r.b.stack : r.b.outcome, "pr_opened");
+  assert.deepEqual(r.after, {
+    files: ["packages-added", "scratch"],
+    record: "libpng-dev\n",
+  });
+  assert.equal(r.a.outcome, "pr_opened");
+  assert.equal(r.packages, "libpng-dev\n");
+});
+
+test("a run on the same issue that loses the claim leaves the live run's dir alone", async () => {
+  const r = await overlap("7");
+  assert.ok(r.b instanceof StopError && r.b.message === "claim refused");
+  assert.ok(!r.bRan, "B never ran its agent");
+  assert.deepEqual(r.after, {
+    files: ["packages-added", "scratch"],
+    record: "libpng-dev\n",
+  });
+  assert.equal(r.a.outcome, "pr_opened");
+  assert.equal(r.packages, "libpng-dev\n");
+});
+
+test("a run removes its run dir when it ends, whether its agent opened a PR or failed", async () => {
+  for (const fails of [false, true]) {
+    const s = setup({ "composer.json": composerJson });
+    openPr(s, "agent/issue-7");
+    let dir = "";
+    s.box.run = () => {
+      dir = s.mounted();
+      writeFileSync(join(dir, "packages-added"), "libpng-dev\n");
+      if (fails) throw new Error("agent crashed");
+      return RETURNED;
+    };
+    let result: ResultEvent | undefined;
+    await logged(async () => (result = await s.work()));
+    assert.equal(result!.outcome, fails ? "failed" : "pr_opened");
+    assert.ok(dir && !existsSync(dir), `${dir} is left behind`);
+    assert.equal(
+      readFileSync(
+        join(s.root, ".overrides/acme__widget-api/packages"),
+        "utf8",
+      ),
+      "libpng-dev\n",
+      "merged before the dir went",
+    );
+  }
+});
+
+test("a run dir that can't be removed only warns: the run keeps its outcome", async () => {
+  const s = setup({ "composer.json": composerJson });
+  openPr(s, "agent/issue-7");
+  let locked = "";
+  s.box.run = () => {
+    // rmSync can't read a mode-000 dir, so it throws EACCES.
+    locked = join(s.mounted(), "locked");
+    mkdirSync(locked);
+    writeFileSync(join(locked, "file"), "");
+    chmodSync(locked, 0o000);
+    return RETURNED;
+  };
+  let result: ResultEvent | undefined;
+  try {
+    const out = await logged(async () => (result = await s.work()));
+    assert.equal(result!.outcome, "pr_opened");
+    assert.ok(
+      out.error.some((line) => line.includes("can't remove")),
+      out.error.join("\n"),
+    );
+  } finally {
+    chmodSync(locked, 0o700);
+  }
 });
 
 test("M3: a build that fails twice with a Package List names the list to edit", async () => {
@@ -2472,6 +2616,11 @@ test("an install past its timeout is aborted, reported failed, and leaves the re
     new Promise((_, reject) =>
       signal.addEventListener("abort", () => reject(signal.reason)),
     );
+  let installFailed = "";
+  s.box.run = () => {
+    installFailed = readFileSync(join(s.mounted(), "install-failed"), "utf8");
+    return RETURNED;
+  };
   const install = LIMITS.install;
   LIMITS.install = { timeout: 0.05, within: 1 };
   try {
@@ -2483,13 +2632,7 @@ test("an install past its timeout is aborted, reported failed, and leaves the re
   } finally {
     LIMITS.install = install;
   }
-  assert.equal(
-    readFileSync(
-      join(s.root, ".overrides/acme__widget-api/.run/install-failed"),
-      "utf8",
-    ),
-    "install timed out after 0.05 s\n",
-  );
+  assert.equal(installFailed, "install timed out after 0.05 s\n");
   assert.equal(s.runs.length, 1);
 });
 
