@@ -76,7 +76,15 @@ The token starts with `sk-ant-oat01-` and uses your Claude subscription. Use the
 npm run work -- <owner>/<repo> <issue-number>
 ```
 
-Each run first updates itself: `git pull --ff-only` (so `main` of this repo is what runs; merging a PR is the deploy). When `package-lock.json` is newer than the last successful install, it runs `npm ci`, so a failed install retries on the next run. Then it:
+| Command                                   | Does                                                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `npm run work -- <owner>/<repo> <n>`      | Starts a run. Never touches the factory checkout.                                                       |
+| `npm run sync`                            | `git pull --ff-only`, then `npm ci` when `package-lock.json` is newer than the last successful install. |
+| `npm run work:sync -- <owner>/<repo> <n>` | `sync`, then `work`. A failed sync stops it before the run.                                             |
+
+Update the factory with `npm run sync`, not plain `git pull`: a pull alone leaves the old `node_modules`. A failed install retries on the next sync. `sync` and `work:sync` change the checkout, so use them while no run is live.
+
+A run:
 
 - clones the Target Repo into `.repos/<owner>/<repo>` on first use, or fetches `origin` on later runs. The token is passed to git through a one-shot credential helper, so it never lands in the clone's `.git/config` or remote URL. `.sandcastle/` (Sandcastle's scratch folder) is added to the clone's `.git/info/exclude`. Runs on one Target Repo take turns at this step, holding `.repos/.locks/<owner>__<repo>` with Linux `flock(1)`; a run that waits longer than `FACTORY_CLONE_TIMEOUT` for it stops before the claim.
 - deletes the clone's local `agent/*` branches whose newest PR is merged or closed, printing `pruned agent/issue-<n> (PR #<m> merged)` for each. Branches with an open PR or no PR, branches with commits their PR never got, and branches checked out in a worktree, stay. A failed lookup only warns. This is why a re-run of an issue whose PR was closed starts fresh from `origin/HEAD`.

@@ -601,7 +601,7 @@ export async function work(
   }
 
   emit({ type: "message", level: "info", text: plan.base.source });
-  // Self-update pulls code, not dependencies: say so rather than report a failed build.
+  // A plain git pull brings code, not dependencies: say so rather than report a failed build.
   const devcontainer = at("node_modules/.bin/devcontainer");
   if (plan.base.devcontainer && !existsSync(devcontainer))
     throw new StopError(

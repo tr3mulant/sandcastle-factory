@@ -3,13 +3,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "work": "sh work.sh",
+    "work": "tsx --env-file=.env src/main.ts",
+    "sync": "sh sync.sh",
+    "work:sync": "npm run sync && npm run work --",
     "test": "node --test test/",
     "typecheck": "tsc",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "oxlint --type-aware --deny-warnings src test",
-    "lint:sh": "docker run --rm -v \"$PWD:/mnt:ro\" -w /mnt koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d work.sh src/*.sh .agents/skills/*/*.sh"
+    "lint:sh": "docker run --rm -v \"$PWD:/mnt:ro\" -w /mnt koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d sync.sh src/*.sh .agents/skills/*/*.sh"
   },
   "devDependencies": {
     "@ai-hero/sandcastle": "0.20.0",
