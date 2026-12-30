@@ -8,6 +8,12 @@ import { fileURLToPath } from "node:url";
  */
 export const FACTORY_CONTEXT = dirname(fileURLToPath(import.meta.url));
 
+/** The devcontainer CLI, installed by `npm ci` beside this code. */
+export const DEVCONTAINER_CLI = join(
+  FACTORY_CONTEXT,
+  "../node_modules/.bin/devcontainer",
+);
+
 /** The Factory Layer, beside this code. Shared by every Base Image (Debian/Ubuntu only). */
 const FACTORY_LAYER = readFileSync(
   join(FACTORY_CONTEXT, "factory-layer.Dockerfile"),
