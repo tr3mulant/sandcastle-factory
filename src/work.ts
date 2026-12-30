@@ -47,6 +47,9 @@ export type Deps = {
   /** Sandcastle's createSandbox(), on a worktree of its own. */
   createSandbox: (options: CreateSandboxOptions) => Promise<Sandbox>;
 
+  /** Sandcastle's docker() sandbox provider, which bind-mounts the run's dir into the sandbox. */
+  docker?: typeof docker;
+
   /** Where Target Repos are cloned from, as <gitBaseUrl>/<owner>/<repo>.git. */
   gitBaseUrl?: string;
 
@@ -1077,7 +1080,7 @@ export async function work(
         // Repo's .sandcastle/.env, and we keep that file out of Target Repos. Both go in the
         // container's env, never the agent's: sandbox.run() writes an agent's env into the
         // docker exec command line, which any user on the host can read.
-        sandbox: docker({
+        sandbox: (deps.docker ?? docker)({
           imageName: plan.image.name,
           env: {
             GH_TOKEN: plan.target.ghToken,

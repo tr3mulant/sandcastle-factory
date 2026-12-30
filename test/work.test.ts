@@ -22,6 +22,7 @@ import type {
   Sandbox,
   SandboxRunOptions,
 } from "@ai-hero/sandcastle";
+import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import {
   emit,
   eventsTo,
@@ -102,6 +103,9 @@ printf 'call %s\\n' "$(basename "$0") $*" >> '${trace}'
 exec '${execFileSync("sh", ["-c", `command -v ${command}`], { encoding: "utf8" }).trim()}' "$@"
 `;
 
+/** Where the agent sees its run dir. */
+const RUN_MOUNT = "/home/agent/.factory-run";
+
 // What Sandcastle's sandbox.run() returns, as far as work() reads it.
 const RETURNED = {
   commits: [],
@@ -177,6 +181,7 @@ function setup(
   const created: CreateSandboxOptions[] = [];
   const execs: string[] = [];
   const runs: SandboxRunOptions[] = [];
+  const providers: NonNullable<Parameters<typeof docker>[0]>[] = [];
   let closes = 0;
   const deps: Deps = {
     createSandbox: async (options) => {
@@ -206,6 +211,11 @@ function setup(
         },
       } as unknown as Sandbox;
     },
+    // The real provider, so a mount whose host dir doesn't exist yet still fails.
+    docker: (options) => {
+      providers.push(options!);
+      return docker(options);
+    },
     gitBaseUrl: `file://${dir}/remotes`,
     root,
     logs: join(root, ".logs"),
@@ -222,6 +232,10 @@ function setup(
   const lines: string[] = [];
   // As main does before a run's first event.
   logTo(deps.logs);
+  const workOn = (issue: string, ...args: string[]) => {
+    const go = () => work(["acme/widget-api", issue, ...args], fullEnv, deps);
+    return deps.events ? asFrontendSees(go, lines, join(fake, "trace")) : go();
+  };
   return {
     root,
     bin,
@@ -233,12 +247,13 @@ function setup(
     runs,
     closes: () => closes,
     deps,
-    work: (...args: string[]) => {
-      const go = () => work(["acme/widget-api", "7", ...args], fullEnv, deps);
-      return deps.events
-        ? asFrontendSees(go, lines, join(fake, "trace"))
-        : go();
-    },
+    work: (...args: string[]) => workOn("7", ...args),
+    workOn,
+
+    /** The host dir the last sandbox got mounted as its run dir, where add-package records. */
+    mounted: () =>
+      providers.at(-1)?.mounts?.find((m) => m.sandboxPath === RUN_MOUNT)
+        ?.hostPath ?? assert.fail("no run dir mounted"),
 
     /** Under --events, the stdout lines of the last run. */
     lines,
@@ -319,8 +334,8 @@ test("a run clones the Target Repo, builds its image and starts Sandcastle", asy
   assert.deepEqual(options.agent.env, {});
   assert.deepEqual(options.promptArgs, {
     ISSUE_NUMBER: "7",
-    PACKAGES_ADDED: "/home/agent/.factory-run/packages-added",
-    INSTALL_FAILED: "/home/agent/.factory-run/install-failed",
+    PACKAGES_ADDED: `${RUN_MOUNT}/packages-added`,
+    INSTALL_FAILED: `${RUN_MOUNT}/install-failed`,
     SIGNATURE: DEFAULT_SIGNATURE,
   });
   assert.match(String(options.promptFile), /\/prompts\/work-issue\.md$/);
@@ -362,10 +377,7 @@ test("a second run fetches instead of cloning, and merges the agent's packages i
   await s.work();
   s.relabel();
   s.box.run = () => {
-    writeFileSync(
-      join(s.root, ".overrides/acme__widget-api/.run/packages-added"),
-      "libpng-dev\n",
-    );
+    writeFileSync(join(s.mounted(), "packages-added"), "libpng-dev\n");
     return RETURNED;
   };
   await s.work();
@@ -2472,6 +2484,11 @@ test("an install past its timeout is aborted, reported failed, and leaves the re
     new Promise((_, reject) =>
       signal.addEventListener("abort", () => reject(signal.reason)),
     );
+  let installFailed = "";
+  s.box.run = () => {
+    installFailed = readFileSync(join(s.mounted(), "install-failed"), "utf8");
+    return RETURNED;
+  };
   const install = LIMITS.install;
   LIMITS.install = { timeout: 0.05, within: 1 };
   try {
@@ -2483,13 +2500,7 @@ test("an install past its timeout is aborted, reported failed, and leaves the re
   } finally {
     LIMITS.install = install;
   }
-  assert.equal(
-    readFileSync(
-      join(s.root, ".overrides/acme__widget-api/.run/install-failed"),
-      "utf8",
-    ),
-    "install timed out after 0.05 s\n",
-  );
+  assert.equal(installFailed, "install timed out after 0.05 s\n");
   assert.equal(s.runs.length, 1);
 });
 
