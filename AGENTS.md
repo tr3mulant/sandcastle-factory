@@ -10,6 +10,10 @@
 
 Every log the factory writes lives under `.logs/`, one folder per kind, with UTC times: `factory/<day>.log`, `agents/<owner>/<repo>/<stamp>-<issue>-<agent>-<model>.log`, `builds/<owner>/<repo>/<stamp>-<issue>-<action>-<image>.log`. A new log follows this layout, its path function beside the others in `src/logs.ts`, and ends in `.log` so the 30-day cleanup covers it. To see which skills a run called, read its agent log. The README's Logs section has the details.
 
+## State Version
+
+Two Factory Versions share the state `test/state-version.test.ts` pins. When that test fails, decide whether a run on the previous State Version still works beside the change; if not, bump `STATE_VERSION` in `src/state.ts`. A Sandcastle version change always bumps. See ADR 0002.
+
 ## Writing prompts
 
 Use the `mattpocock-skills:writing-for-agents` skill when editing `prompts/` or this file, and `mattpocock-skills:grilling` to stress-test a new loop's design (generate step, scheduler, caps) with the user before building it.
