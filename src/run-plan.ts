@@ -2,6 +2,7 @@ import type { Files, Reader } from "./detect/stack.ts";
 import { detectionBase, STACK_PRIORITY } from "./detection.ts";
 import { buildDockerfile } from "./dockerfile.ts";
 import { parsePackageList } from "./package-list.ts";
+import { LABELS } from "./state.ts";
 import { isStop, type Stop } from "./stop.ts";
 import { parseTarget, type Target } from "./target.ts";
 
@@ -141,7 +142,7 @@ export function planRun(
       record: RUN_RECORD,
       installFailed: INSTALL_FAILED,
       installCommands: detected.flatMap((d) => d.install ?? []),
-      claimGate: `if ([.labels[].name] | index("ready-for-agent")) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ready-for-agent, or is already assigned") end`,
+      claimGate: `if ([.labels[].name] | index("${LABELS.ready}")) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ${LABELS.ready}, or is already assigned") end`,
     },
   };
 }

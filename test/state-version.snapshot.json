@@ -1,0 +1,32 @@
+{
+  "target": {
+    "tag": "acme__widget-api",
+    "clonePath": ".repos/Acme/Widget-API"
+  },
+  "lockPath": ".repos/.locks/acme__widget-api",
+  "claim": {
+    "marker": "<!-- factory-claim ",
+    "timeline": ".[] | if .event == \"labeled\" and .label.name == \"ready-for-agent\" then {} elif .event == \"commented\" then (.body // \"\" | split(\"\\n\")[] | capture(\"^<!-- factory-claim (?<run>[0-9a-f-]+) -->$\")) as {$run} | {id, run: $run, login: .user.login} else empty end | tojson"
+  },
+  "labels": {
+    "ready": "ready-for-agent",
+    "working": "agent:working",
+    "human": "ready-for-human"
+  },
+  "branch": "agent/issue-7",
+  "run": {
+    "dirs": ".runs/acme__widget-api",
+    "record": "packages-added",
+    "installFailed": "install-failed",
+    "claimGate": "if ([.labels[].name] | index(\"ready-for-agent\")) and (.assignees | length == 0) then \"claiming #7\" else error(\"#7 is not labeled ready-for-agent, or is already assigned\") end"
+  },
+  "packageList": {
+    "path": ".overrides/acme__widget-api/packages",
+    "parsed": ["git", "curl", "jq"]
+  },
+  "logs": {
+    "factory": "<logs>/factory/2026-12-20.log",
+    "agent": "<logs>/agents/Acme/Widget-API/2026-12-20T143005Z-7-claude-code-claude-opus-5-5.log",
+    "build": "<logs>/builds/Acme/Widget-API/2026-12-20T143005Z-7-build-sandcastle-acme__widget-api.log"
+  }
+}
