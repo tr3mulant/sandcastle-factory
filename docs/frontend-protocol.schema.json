@@ -284,6 +284,10 @@
         "kept": {
           "description": "The unpushed commits and uncommitted changes the run left, as one line.",
           "type": "string"
+        },
+        "retryable": {
+          "description": "Set only when a Drain refused the start, before the claim: nothing changed, and a later start can succeed.",
+          "const": true
         }
       }
     }

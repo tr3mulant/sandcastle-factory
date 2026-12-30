@@ -317,6 +317,7 @@ const samples = [
     resets: "7am",
     resetsAt: "2026-12-06T07:00:00Z",
     kept: "k",
+    retryable: true,
   },
 ] satisfies RunEvent[];
 
@@ -339,7 +340,7 @@ test("every RunEvent variant, with all its optional fields, matches the schema",
     );
 });
 
-test("an event missing a required field, with an unknown field, an unknown outcome, another protocol or a non-ISO resetsAt fails the schema", () => {
+test("an event missing a required field, with an unknown field, an unknown outcome, another protocol, a non-ISO resetsAt or a false retryable fails the schema", () => {
   const ts = "2026-12-06T07:00:00.000Z";
   for (const bad of [
     { type: "toolCall", ts, name: "Bash" },
@@ -349,6 +350,7 @@ test("an event missing a required field, with an unknown field, an unknown outco
     { type: "result", ts, outcome: "canceled", reason: "r" },
     { type: "version", ts, protocol: 2 },
     { type: "result", ts, outcome: "failed", reason: "r", resetsAt: "7am" },
+    { type: "result", ts, outcome: "failed", reason: "r", retryable: false },
   ])
     assert.equal(validLine(bad), false, JSON.stringify(bad));
 });
