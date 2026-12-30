@@ -1008,7 +1008,7 @@ export async function work(
             text: `not added to Package List, not an apt package name: ${JSON.stringify(name)}`,
           });
         if (merged.added.length) {
-          writeFileSync(at(plan.image.packageList), merged.list);
+          appendFileSync(at(plan.image.packageList), merged.append);
           emit({
             type: "message",
             level: "info",

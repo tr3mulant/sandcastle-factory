@@ -17,6 +17,7 @@ import {
   planRun,
   type RunPlan,
 } from "../src/run-plan.ts";
+import { parsePackageList } from "../src/package-list.ts";
 
 const env = {
   CLAUDE_CODE_OAUTH_TOKEN: "claude",
@@ -282,12 +283,13 @@ test("Package List merge appends new names after the dev's lines, comments and o
       "libpng-dev\nzlib1g-dev\n",
     ),
     {
-      list: "# PHP extras\nphp-intl\n\nphp-gd\nlibpng-dev\nzlib1g-dev\n",
+      append: "\nlibpng-dev\nzlib1g-dev\n",
       added: ["libpng-dev", "zlib1g-dev"],
       rejected: [],
     },
   );
-  assert.deepEqual(mergePackageList("", "libxml2-dev\n").list, "libxml2-dev\n");
+  assert.equal(mergePackageList("", "libxml2-dev\n").append, "libxml2-dev\n");
+  assert.equal(mergePackageList("git\n", "curl\n").append, "curl\n");
 });
 
 test("Package List merge skips existing names and duplicates", () => {
@@ -295,10 +297,7 @@ test("Package List merge skips existing names and duplicates", () => {
     "php-gd\n# libpng-dev is commented out\n",
     "php-gd\nlibpng-dev\n  libpng-dev  \nphp-gd\n",
   );
-  assert.equal(
-    merged.list,
-    "php-gd\n# libpng-dev is commented out\nlibpng-dev\n",
-  );
+  assert.equal(merged.append, "libpng-dev\n");
   assert.deepEqual(merged.added, ["libpng-dev"]);
 });
 
@@ -317,23 +316,33 @@ test("Package List merge rejects anything that isn't an apt package name", () =>
     "git-",
   ];
   const merged = mergePackageList("git\n", ["", ...bad, "", "   "].join("\n"));
-  assert.deepEqual(merged, { list: "git\n", added: [], rejected: bad });
+  assert.deepEqual(merged, { append: "", added: [], rejected: bad });
 });
 
 test("a trailing - (which tells apt to remove) is rejected, a trailing + is not", () => {
   assert.deepEqual(mergePackageList("", "g++\nlibstdc++-dev\nfoo-\n"), {
-    list: "g++\nlibstdc++-dev\n",
+    append: "g++\nlibstdc++-dev\n",
     added: ["g++", "libstdc++-dev"],
     rejected: ["foo-"],
   });
 });
 
-test("Package List merge with an empty record leaves the list untouched", () => {
+test("Package List merge with an empty record appends nothing", () => {
   assert.deepEqual(mergePackageList("git", ""), {
-    list: "git",
+    append: "",
     added: [],
     rejected: [],
   });
+});
+
+test("two merges from the same Package List, both appended, keep both runs' names", () => {
+  const list = "git";
+  const first = mergePackageList(list, "libpng-dev\n");
+  const second = mergePackageList(list, "zlib1g-dev\nlibpng-dev\n");
+  assert.deepEqual(
+    parsePackageList(list + first.append + second.append, "packages"),
+    ["git", "libpng-dev", "zlib1g-dev", "libpng-dev"],
+  );
 });
 
 test("--fresh is accepted and marks the Run Plan fresh", () => {
