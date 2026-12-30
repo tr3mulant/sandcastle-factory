@@ -5,7 +5,7 @@ Runs a coding agent on GitHub issues, one sandboxed Docker container per task, u
 ## First run
 
 ```
-git clone git@github.com:tr3mulant/sandcastle-factory.git
+git clone https://github.com/tr3mulant/sandcastle-factory.git
 cd sandcastle-factory
 npm run sync
 ```
