@@ -22,7 +22,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FACTORY_CONTEXT } from "./dockerfile.ts";
+import { DEVCONTAINER_CLI, FACTORY_CONTEXT } from "./dockerfile.ts";
 import {
   emit,
   lease,
@@ -53,8 +53,11 @@ export type Deps = {
   /** Where Target Repos are cloned from, as <gitBaseUrl>/<owner>/<repo>.git. */
   gitBaseUrl?: string;
 
-  /** The factory checkout, holding .repos/, .overrides/, .runs/, src/ and node_modules/. */
+  /** The factory's state folder, holding .repos/, .overrides/ and .runs/. Code loads from beside the code, not from here. */
   root?: string;
+
+  /** The devcontainer CLI: DEVCONTAINER_CLI by default; tests pass a fake. */
+  devcontainerCli?: string;
 
   /** The folder of every log the run writes: .logs/ in the factory checkout. main points the factory log at it too. */
   logs: string;
@@ -418,6 +421,7 @@ export async function work(
   const {
     gitBaseUrl = "https://github.com",
     root = process.cwd(),
+    devcontainerCli: devcontainer = DEVCONTAINER_CLI,
     logs,
   } = deps;
   const at = (path: string) => resolve(root, path);
@@ -602,10 +606,9 @@ export async function work(
 
   emit({ type: "message", level: "info", text: plan.base.source });
   // A plain git pull brings code, not dependencies: say so rather than report a failed build.
-  const devcontainer = at("node_modules/.bin/devcontainer");
   if (plan.base.devcontainer && !existsSync(devcontainer))
     throw new StopError(
-      "node_modules/.bin/devcontainer is missing: run `npm ci` in the factory checkout",
+      `${devcontainer} is missing: run \`npm ci\` in the factory checkout`,
     );
 
   // The Claim Gate and the claim, on the host before anything slow, so the caller knows the claim

@@ -5,7 +5,6 @@ import { execFileSync, spawn } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,6 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import type {
   CreateSandboxOptions,
@@ -39,6 +39,7 @@ import {
   StopError,
   work,
 } from "../src/work.ts";
+import { DEVCONTAINER_CLI } from "../src/dockerfile.ts";
 import { DEFAULT_SIGNATURE } from "../src/target.ts";
 import { sandcastleError } from "./sandcastle-error.ts";
 import { assertProtocol } from "./protocol.ts";
@@ -136,11 +137,6 @@ function setup(
   const bin = join(dir, "bin");
   const source = join(dir, "source");
   for (const d of [root, fake, bin, source]) mkdirSync(d);
-  mkdirSync(join(root, "src"));
-  copyFileSync(
-    new URL("../src/factory-layer.Dockerfile", import.meta.url),
-    join(root, "src/factory-layer.Dockerfile"),
-  );
   for (const [file, text] of Object.entries(files)) {
     mkdirSync(dirname(join(source, file)), { recursive: true });
     writeFileSync(join(source, file), text);
@@ -169,12 +165,9 @@ function setup(
       passThrough(command, join(fake, "trace")),
       { mode: 0o755 },
     );
-  if (devcontainerCli) {
-    mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
-    writeFileSync(join(root, "node_modules/.bin/devcontainer"), FAKE, {
-      mode: 0o755,
-    });
-  }
+  // Outside root: code loads from beside the code, so root holds only state.
+  const cli = join(dir, "devcontainer");
+  if (devcontainerCli) writeFileSync(cli, FAKE, { mode: 0o755 });
   // Each Sandbox call is recorded in the trace, where --events lines interleave with it.
   const trace = (call: string) =>
     appendFileSync(join(fake, "trace"), `call ${call}\n`);
@@ -219,6 +212,7 @@ function setup(
     },
     gitBaseUrl: `file://${dir}/remotes`,
     root,
+    devcontainerCli: cli,
     logs: join(root, ".logs"),
   };
   const fullEnv = {
@@ -315,7 +309,16 @@ test("a run clones the Target Repo, builds its image and starts Sandcastle", asy
   );
   const dockerfile = s.faked("docker.1.stdin");
   assert.match(dockerfile, /^FROM php:8\.4-cli-trixie$/m);
-  assert.match(dockerfile, /useradd .*agent/);
+  // The Factory Layer comes from beside the code: root has no src/.
+  assert.ok(!existsSync(join(s.root, "src")));
+  assert.ok(
+    dockerfile.includes(
+      readFileSync(
+        new URL("../src/factory-layer.Dockerfile", import.meta.url),
+        "utf8",
+      ),
+    ),
+  );
   assert.match(
     s.calls()[0],
     /^docker build -t sandcastle:acme__widget-api .* -f - .*\.overrides\/acme__widget-api$/,
@@ -691,15 +694,22 @@ test("M3: without a Package List, a failed build doesn't mention one", async () 
   assert.ok(!error.includes("Package List"), error);
 });
 
+test("the default devcontainer CLI is this checkout's, from npm ci", () => {
+  assert.equal(
+    DEVCONTAINER_CLI,
+    fileURLToPath(
+      new URL("../node_modules/.bin/devcontainer", import.meta.url),
+    ),
+  );
+  assert.ok(existsSync(DEVCONTAINER_CLI));
+});
+
 test("M4: a devcontainer base with no devcontainer CLI installed stops with npm ci", async () => {
   const s = setup(
     { ".devcontainer/devcontainer.json": devcontainerJson },
     { devcontainerCli: false },
   );
-  await assert.rejects(
-    s.work(),
-    /node_modules\/\.bin\/devcontainer is missing: run `npm ci`/,
-  );
+  await assert.rejects(s.work(), /\/devcontainer is missing: run `npm ci`/);
   assert.ok(
     !existsSync(join(dirname(s.root), "fake/calls")),
     "nothing was built",
