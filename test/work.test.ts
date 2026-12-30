@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -634,6 +635,31 @@ test("a run removes its run dir when it ends, whether its agent opened a PR or f
       "libpng-dev\n",
       "merged before the dir went",
     );
+  }
+});
+
+test("a run dir that can't be removed only warns: the run keeps its outcome", async () => {
+  const s = setup({ "composer.json": composerJson });
+  openPr(s, "agent/issue-7");
+  let locked = "";
+  s.box.run = () => {
+    // rmSync can't read a mode-000 dir, so it throws EACCES.
+    locked = join(s.mounted(), "locked");
+    mkdirSync(locked);
+    writeFileSync(join(locked, "file"), "");
+    chmodSync(locked, 0o000);
+    return RETURNED;
+  };
+  let result: ResultEvent | undefined;
+  try {
+    const out = await logged(async () => (result = await s.work()));
+    assert.equal(result!.outcome, "pr_opened");
+    assert.ok(
+      out.error.some((line) => line.includes("can't remove")),
+      out.error.join("\n"),
+    );
+  } finally {
+    chmodSync(locked, 0o700);
   }
 });
 

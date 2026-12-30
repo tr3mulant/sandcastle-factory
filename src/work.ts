@@ -1016,7 +1016,16 @@ export async function work(
           });
         }
       } finally {
-        rmSync(runDir, { recursive: true, force: true });
+        // A failed removal only warns: it mustn't hide the run's own result or error.
+        try {
+          rmSync(runDir, { recursive: true, force: true });
+        } catch (error) {
+          emit({
+            type: "message",
+            level: "warning",
+            text: `can't remove ${runDir}: ${(error as Error).message.trim()}`,
+          });
+        }
       }
     }
 
