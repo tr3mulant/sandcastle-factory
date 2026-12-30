@@ -23,12 +23,13 @@ export function parsePackageList(text: string, path: string): string[] | Stop {
 
 /**
  * The Package List merge: the trust boundary for the run's record, which the agent's user can
- * write. Appends valid new names after the dev's lines, untouched; reports anything else.
+ * write. Returns the valid new names as text to append after the dev's lines, untouched; reports
+ * anything else. An append, not a rewrite, so two runs merging at once both keep their names.
  */
 export function mergePackageList(
   list: string,
   record: string,
-): { list: string; added: string[]; rejected: string[] } {
+): { append: string; added: string[]; rejected: string[] } {
   const known = new Set(listNames(list));
   const added: string[] = [];
   const rejected: string[] = [];
@@ -39,9 +40,9 @@ export function mergePackageList(
       added.push(name);
     }
   }
-  if (!added.length) return { list, added, rejected };
+  if (!added.length) return { append: "", added, rejected };
   return {
-    list: `${list}${list && !list.endsWith("\n") ? "\n" : ""}${added.join("\n")}\n`,
+    append: `${list && !list.endsWith("\n") ? "\n" : ""}${added.join("\n")}\n`,
     added,
     rejected,
   };

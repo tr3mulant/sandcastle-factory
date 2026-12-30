@@ -13,7 +13,7 @@ Create `.env` (gitignored) with:
 ```
 GH_TOKEN=...                         # one token for every Target Repo, or:
 GH_TOKEN_<OWNER>__<REPO>=...         # a fine-grained token for one repo, e.g. GH_TOKEN_ACME__WIDGET_API for acme/widget-api
-FACTORY_CLONE_TIMEOUT=300            # optional: seconds the clone, fetch or devcontainer checkout of a Target Repo may run (default 300)
+FACTORY_CLONE_TIMEOUT=300            # optional: seconds the clone, fetch or devcontainer checkout of a Target Repo may run, and a run may wait for another's clone or fetch (default 300)
 FACTORY_BUILD_TIMEOUT=1800           # optional: seconds one image build or pull attempt may run (default 1800)
 # Each declares a lease 60 s longer; a Frontend's maximum lease must be at least that. See docs/frontend-protocol.md.
 ```
@@ -48,7 +48,7 @@ Whichever base wins, the factory adds the Factory Layer on top: the `agent` user
 
 To add system packages without writing a Dockerfile, list them in `.overrides/<owner>__<repo>/packages` (gitignored), one apt package per line. Blank lines and `#` comments are ignored. They're installed in one layer on top of the Factory Layer, so editing the list rebuilds only that layer, and an unchanged list is cached. A line that isn't an apt package name (lowercase letters, digits, `+`, `-`, `.`) stops the run.
 
-The agent grows the list too: its only sudo command is `sudo add-package <pkg>...`, which installs packages and records them in `.runs/<owner>__<repo>/<run ID>/`, that run's own folder, outside the image's build context. When the run ends, even if it failed, valid new names are appended after your lines and printed as `added to Package List: ...`, and the folder is deleted.
+The agent grows the list too: its only sudo command is `sudo add-package <pkg>...`, which installs packages and records them in `.runs/<owner>__<repo>/<run ID>/`, that run's own folder, outside the image's build context. When the run ends, even if it failed, valid new names are appended after your lines and printed as `added to Package List: ...`, and the folder is deleted. The file is only ever appended to, so two runs that end together both keep their names (a name both added appears twice, which apt accepts).
 
 Protect the Target Repo's default branch so it only accepts PRs (admins included), and turn on its **"Automatically delete head branches"** setting, so merged `agent/*` branches don't pile up on GitHub.
 
@@ -78,7 +78,7 @@ npm run work -- <owner>/<repo> <issue-number>
 
 Each run first updates itself: `git pull --ff-only` (so `main` of this repo is what runs; merging a PR is the deploy). When `package-lock.json` is newer than the last successful install, it runs `npm ci`, so a failed install retries on the next run. Then it:
 
-- clones the Target Repo into `.repos/<owner>/<repo>` on first use, or fetches `origin` on later runs. The token is passed to git through a one-shot credential helper, so it never lands in the clone's `.git/config` or remote URL. `.sandcastle/` (Sandcastle's scratch folder) is added to the clone's `.git/info/exclude`.
+- clones the Target Repo into `.repos/<owner>/<repo>` on first use, or fetches `origin` on later runs. The token is passed to git through a one-shot credential helper, so it never lands in the clone's `.git/config` or remote URL. `.sandcastle/` (Sandcastle's scratch folder) is added to the clone's `.git/info/exclude`. Runs on one Target Repo take turns at this step, holding `.repos/.locks/<owner>__<repo>` with Linux `flock(1)`; a run that waits longer than `FACTORY_CLONE_TIMEOUT` for it stops before the claim.
 - deletes the clone's local `agent/*` branches whose newest PR is merged or closed, printing `pruned agent/issue-<n> (PR #<m> merged)` for each. Branches with an open PR or no PR, branches with commits their PR never got, and branches checked out in a worktree, stay. A failed lookup only warns. This is why a re-run of an issue whose PR was closed starts fresh from `origin/HEAD`.
 - runs the Claim Gate and claims the issue, on the host before any build: it stops unless the issue has `ready-for-agent` and no assignee, then assigns the token's owner, swaps `ready-for-agent` → `agent:working` and posts a claim comment (of two runs that claim at once, the lower comment ID wins), printing `claimed #<n>`. A refusal, a lost tie, or any `gh` failure here, prints `#<n> not claimed: <why>` and stops the run with `claim refused`. From here on, any failure hands the issue back (under `--events`, the Frontend does).
 - builds `sandcastle:<owner>__<repo>` (lowercased) and prints which base it used, a `building image …` line before each build and `image ready: …` after it (`using override Dockerfile`, `using devcontainer <path>`, or e.g. `detected: php 8.4, ext intl gd, composer`). Docker's layer cache decides what rebuilds, so a run with nothing changed takes a second or so. The agent and its skills rebuild once a day (a `CACHE_DATE` build arg set to today sits just above their install); the toolchain layers stay cached. Build output goes to a build log (see [Logs](#logs)). A failed build is retried once; a second failure stops the run, shows the log's last 100 lines and its path, and prints the `--fresh` command to run (and, with a Package List, the list's path, since `--fresh` never touches it).

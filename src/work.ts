@@ -439,7 +439,7 @@ export async function work(
       text: `can't delete old logs in ${logs}: ${(error as Error).message}`,
     });
   }
-  const { repo, ghToken, clonePath } = stopOn(parseTarget(args, env));
+  const { repo, tag, ghToken, clonePath } = stopOn(parseTarget(args, env));
   logContext({ repo });
   const clone = at(clonePath);
   const cloneLimit = envLimit(env, "FACTORY_CLONE_TIMEOUT", LIMITS.network);
@@ -464,15 +464,41 @@ export async function work(
       throw cloneTimedOut(error);
     }
   };
-  if (!existsSync(clone)) git("clone", `${gitBaseUrl}/${repo}.git`, clone);
-  else git("-C", clone, "fetch", "origin");
-  const exclude = `${clone}/.git/info/exclude`;
-  if (
-    !readFileSync(exclude, { encoding: "utf8", flag: "a+" })
-      .split("\n")
-      .includes(".sandcastle/")
-  ) {
-    appendFileSync(exclude, "\n.sandcastle/\n"); // Sandcastle's scratch folder, ignored locally only
+  // Two runs on one Target Repo share its clone, and two clones or fetches into it at once fail.
+  // flock(1) locks the open file description this process shares with it, so the lock stays held after flock exits.
+  const locks = at(".repos/.locks");
+  mkdirSync(locks, { recursive: true });
+  const lockFile = join(locks, tag);
+  const lock = openSync(lockFile, "a");
+  try {
+    try {
+      execFileSync("flock", ["3"], {
+        stdio: ["ignore", 2, 2, lock],
+        timeout: lease(cloneLimit),
+      });
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === "ENOENT")
+        throw new StopError(
+          "flock(1) not found: install util-linux, the factory needs it to lock a Target Repo's clone",
+        );
+      if (code !== "ETIMEDOUT") throw error;
+      throw new StopError(
+        `another run on ${repo} holds ${lockFile}; gave up after ${cloneLimit.timeout} s: set FACTORY_CLONE_TIMEOUT (seconds) to wait longer`,
+      );
+    }
+    if (!existsSync(clone)) git("clone", `${gitBaseUrl}/${repo}.git`, clone);
+    else git("-C", clone, "fetch", "origin");
+    const exclude = `${clone}/.git/info/exclude`;
+    if (
+      !readFileSync(exclude, { encoding: "utf8", flag: "a+" })
+        .split("\n")
+        .includes(".sandcastle/")
+    ) {
+      appendFileSync(exclude, "\n.sandcastle/\n"); // Sandcastle's scratch folder, ignored locally only
+    }
+  } finally {
+    closeSync(lock);
   }
   const ghEnv = { ...env, GH_TOKEN: ghToken };
   pruneBranches(clone, repo, ghEnv);
@@ -1008,7 +1034,7 @@ export async function work(
             text: `not added to Package List, not an apt package name: ${JSON.stringify(name)}`,
           });
         if (merged.added.length) {
-          writeFileSync(at(plan.image.packageList), merged.list);
+          appendFileSync(at(plan.image.packageList), merged.append);
           emit({
             type: "message",
             level: "info",

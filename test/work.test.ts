@@ -1,7 +1,7 @@
 // work() against real git and fake docker, devcontainer and Sandcastle sandbox: no daemon, network or tokens.
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -377,15 +377,15 @@ test("a second run fetches instead of cloning, and merges the agent's packages i
   const s = setup({ "composer.json": composerJson });
   await s.work();
   s.relabel();
+  // The dev's own line: the merge appends after it and never rewrites the file.
+  const packages = join(s.root, ".overrides/acme__widget-api/packages");
+  writeFileSync(packages, "git\n");
   s.box.run = () => {
     writeFileSync(join(s.mounted(), "packages-added"), "libpng-dev\n");
     return RETURNED;
   };
   await s.work();
-  assert.equal(
-    readFileSync(join(s.root, ".overrides/acme__widget-api/packages"), "utf8"),
-    "libpng-dev\n",
-  );
+  assert.equal(readFileSync(packages, "utf8"), "git\nlibpng-dev\n");
 });
 
 test("git uses the factory's token even when a credential helper is scoped to github.com", () => {
@@ -2420,6 +2420,64 @@ test("--events: a clone that hangs past FACTORY_CLONE_TIMEOUT fails the run with
     result.outcome === "failed" ? result.reason : "",
     /git timed out after 1 s: set FACTORY_CLONE_TIMEOUT \(seconds\)/,
   );
+});
+
+test("a host without flock(1) stops the run with the tool to install", async () => {
+  const s = setup({ "composer.json": composerJson });
+  const path = process.env.PATH;
+  process.env.PATH = s.fake; // no flock in here
+  try {
+    await assert.rejects(
+      s.work(),
+      (e: Error) =>
+        e instanceof StopError &&
+        e.message ===
+          "flock(1) not found: install util-linux, the factory needs it to lock a Target Repo's clone",
+    );
+  } finally {
+    process.env.PATH = path;
+  }
+});
+
+test("a run that can't get the repo lock within FACTORY_CLONE_TIMEOUT stops before it clones or fetches", async () => {
+  const s = setup(
+    { "composer.json": composerJson },
+    { env: { FACTORY_CLONE_TIMEOUT: "1" } },
+  );
+  const locks = join(s.root, ".repos/.locks");
+  const lockFile = join(locks, "acme__widget-api");
+  const held = join(s.fake, "held");
+  mkdirSync(locks, { recursive: true });
+  // Another run, holding the lock in one process, so killing it frees the lock.
+  const other = spawn(
+    "sh",
+    [
+      "-c",
+      'exec 9>>"$1"; flock 9; : > "$2"; exec sleep 30',
+      "sh",
+      lockFile,
+      held,
+    ],
+    { stdio: "ignore" },
+  );
+  try {
+    while (!existsSync(held)) await new Promise((done) => setTimeout(done, 10));
+    await assert.rejects(
+      s.work(),
+      (e: Error) =>
+        e instanceof StopError &&
+        e.message ===
+          `another run on acme/widget-api holds ${lockFile}; gave up after 1 s: set FACTORY_CLONE_TIMEOUT (seconds) to wait longer`,
+    );
+    const trace = readFileSync(join(s.fake, "trace"), {
+      encoding: "utf8",
+      flag: "a+",
+    });
+    assert.doesNotMatch(trace, /^call git .*\b(clone|fetch)\b/m);
+    assert.ok(!existsSync(join(s.fake, "gh-calls")));
+  } finally {
+    other.kill();
+  }
 });
 
 test("a FACTORY_CLONE_TIMEOUT or FACTORY_BUILD_TIMEOUT that isn't whole seconds up to a day stops the run before any gh call", async () => {
