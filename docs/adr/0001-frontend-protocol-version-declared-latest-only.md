@@ -10,4 +10,4 @@ Frontends drive the factory through `--events` and its JSON-line stream. To stop
 
 ## Consequences
 
-Compatibility rules: a new event type or a new optional field keeps the major, and Frontends ignore what they don't know. A new `result.outcome`, a new exit code, or any rename, removal or change of meaning bumps it. An update of the checkout can move a factory to a new major between two runs. For a dev using `npm run work`, the self-update in `work.sh` does it. A Frontend starts the factory directly, with no self-update, so for a Frontend it happens only when it updates the checkout itself. The `version` line on every run is how a Frontend notices.
+Compatibility rules: a new event type or a new optional field keeps the major, and Frontends ignore what they don't know. A new `result.outcome`, a new exit code, or any rename, removal or change of meaning bumps it. An update of the checkout can move a factory to a new major between two runs. For a dev and a Frontend alike, it happens only when someone syncs the checkout (`npm run sync`). The `version` line on every run is how a Frontend notices.
