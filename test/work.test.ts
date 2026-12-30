@@ -1,5 +1,5 @@
 // work() against real git and fake docker, devcontainer and Sandcastle sandbox: no daemon, network or tokens.
-import { mock, test } from "node:test";
+import { mock, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import {
@@ -2437,16 +2437,59 @@ test("a host without flock(1) stops the run with the tool to install", async () 
   const path = process.env.PATH;
   process.env.PATH = s.fake; // no flock in here
   try {
-    await assert.rejects(
-      s.work(),
-      (e: Error) =>
-        e instanceof StopError &&
-        e.message ===
-          "flock(1) not found: install util-linux, the factory needs it to lock a Target Repo's clone",
-    );
+    assert.deepEqual(await s.work(), {
+      type: "result",
+      outcome: "failed",
+      reason:
+        "flock(1) not found: install util-linux, the factory needs it for its locks",
+    });
   } finally {
     process.env.PATH = path;
   }
+});
+
+/** A process holding `file` under the root with flock(1) in `mode` until killed; resolves once it holds it. */
+async function hold(t: TestContext, file: string, mode: "-s" | "-x") {
+  mkdirSync(dirname(file), { recursive: true });
+  const held = `${file}.held`;
+  const holder = spawn(
+    "sh",
+    [
+      "-c",
+      `exec 9>>"$1"; flock ${mode} 9; : > "$2"; exec sleep 30`,
+      "sh",
+      file,
+      held,
+    ],
+    { stdio: "inherit" },
+  );
+  t.after(() => holder.kill());
+  while (!existsSync(held)) await new Promise((r) => setTimeout(r, 20));
+}
+
+test("--events: a start while a sync holds the Drain is a retryable failed result before any claim, git or gh call", async (t) => {
+  const s = setup({ "composer.json": composerJson });
+  s.deps.events = true;
+  // A sync draining State Version 1, which one live run is on.
+  mkdirSync(join(s.root, ".drain"));
+  writeFileSync(join(s.root, ".drain/drain.lock"), "1\n");
+  await hold(t, join(s.root, ".drain/drain.lock"), "-x");
+  await hold(t, join(s.root, ".drain/state-1.lock"), "-s");
+  const result = await s.work();
+  assert.deepEqual(result, {
+    type: "result",
+    outcome: "failed",
+    reason:
+      "the factory is updating: a sync waits for 1 run on State Version 1 to end; start this run again when the sync ends",
+    retryable: true,
+  });
+  assert.equal(exitCode(result), 1);
+  assert.deepEqual(
+    s.lines.map((l) => JSON.parse(l).type),
+    ["version", "lease", "result"],
+  );
+  assert.ok(!existsSync(join(s.fake, "gh-calls")));
+  assert.doesNotMatch(s.faked("trace"), /^call /m);
 });
 
 test("a run that can't get the repo lock within FACTORY_CLONE_TIMEOUT stops before it clones or fetches", async () => {

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { DRAIN_LOCK, stateLock } from "../src/drain.ts";
 import { agentLog, buildLog, factoryLog } from "../src/logs.ts";
 import { parsePackageList } from "../src/package-list.ts";
 import { planRun } from "../src/run-plan.ts";
@@ -90,4 +91,12 @@ test("the pinned Sandcastle version belongs to the current State Version", () =>
     stored(SANDCASTLE)[STATE_VERSION],
     `@ai-hero/sandcastle is ${pinned}, but ${SANDCASTLE} pins State Version ${STATE_VERSION} to another version. A Sandcastle change always bumps: bump STATE_VERSION in src/state.ts and add its entry to ${SANDCASTLE}. Never edit an existing entry.`,
   );
+});
+
+// Not in the snapshot: these can never change, not even with a State Version bump, because every
+// State Version has to agree on them to see a Drain and the runs it waits for.
+test("the Drain's lock and the State Version locks keep their paths", () => {
+  assert.equal(DRAIN_LOCK, ".drain/drain.lock");
+  assert.equal(stateLock(1), ".drain/state-1.lock");
+  assert.equal(stateLock(12), ".drain/state-12.lock");
 });

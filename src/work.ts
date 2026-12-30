@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEVCONTAINER_CLI, FACTORY_CONTEXT } from "./dockerfile.ts";
+import { registerRun } from "./drain.ts";
 import {
   emit,
   lease,
@@ -433,6 +434,9 @@ export async function work(
     devcontainerCli: devcontainer = DEVCONTAINER_CLI,
     logs,
   } = deps;
+  // First, so a run that a Drain refuses has done nothing.
+  const refused = registerRun(root);
+  if (refused) return refused;
   const at = (path: string) => resolve(root, path);
   const read = (path: string) => {
     try {
@@ -489,12 +493,8 @@ export async function work(
         timeout: lease(cloneLimit),
       });
     } catch (error) {
-      const { code } = error as NodeJS.ErrnoException;
-      if (code === "ENOENT")
-        throw new StopError(
-          "flock(1) not found: install util-linux, the factory needs it to lock a Target Repo's clone",
-        );
-      if (code !== "ETIMEDOUT") throw error;
+      // registerRun() already found flock(1).
+      if ((error as NodeJS.ErrnoException).code !== "ETIMEDOUT") throw error;
       throw new StopError(
         `another run on ${repo} holds ${lockFile}; gave up after ${cloneLimit.timeout} s: set FACTORY_CLONE_TIMEOUT (seconds) to wait longer`,
       );

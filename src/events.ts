@@ -75,6 +75,9 @@ export type RunEvent =
 
       /** --events only: the unpushed commits and uncommitted changes the run left, as one line. */
       kept?: string;
+
+      /** Set only when a Drain refused the start: nothing changed, and a later start can succeed. */
+      retryable?: true;
     };
 
 /** How long one kind of subprocess call may run (`timeout`), and the lease the factory declares before it (`within`), in seconds. timeout < within. */
