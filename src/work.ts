@@ -100,7 +100,15 @@ export const CLAIM_MARKER = "<!-- factory-claim ";
  * The issue timeline's --jq, run on each page: one JSON line per ready-for-agent label (`{}`) and
  * per claim comment (a Claim), in order, so the output stays small.
  */
-export const CLAIMS = `.[] | if .event == "labeled" and .label.name == "${LABELS.ready}" then {} elif .event == "commented" then (.body // "" | split("\\n")[] | capture("^${CLAIM_MARKER}(?<run>[0-9a-f-]+) -->$")) as {$run} | {id, run: $run, login: .user.login} else empty end | tojson`;
+export const CLAIMS = [
+  `.[]`,
+  `| if .event == "labeled" and .label.name == "${LABELS.ready}" then {}`,
+  `elif .event == "commented" then`,
+  `(.body // "" | split("\\n")[] | capture("^${CLAIM_MARKER}(?<run>[0-9a-f-]+) -->$")) as {$run}`,
+  `| {id, run: $run, login: .user.login}`,
+  `else empty end`,
+  `| tojson`,
+].join(" ");
 
 /**
  * True when every commit on `branch` is in the PR's head, so deleting the branch loses nothing.
