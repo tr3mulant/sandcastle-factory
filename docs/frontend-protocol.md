@@ -92,6 +92,11 @@ The `result` line is what happened; the exit code matches it. Without a `result`
 
 The factory claims the issue through the Claim Gate. When two runs pass it at once, each posts a claim comment and the lowest comment ID wins. The other run's claim is refused: a `claim` with `claimed: false`, then a failed `result` `claim refused`, and no Hand-back, from the factory or the Frontend. Under `--events` the factory never does the Hand-back: when a run fails past the claim, the Frontend does (see [Failures](#failures)).
 
+A Frontend may start several runs at once on one Target Repo, on one host or on several. The factory keeps them apart, so a Frontend needs no lock of its own. What a Frontend can see of it:
+
+- Runs in one factory root clone or fetch the Target Repo one at a time. A run can wait for another run's clone or fetch for up to `FACTORY_CLONE_TIMEOUT`, inside the `lease` it declared. A run that waits longer ends in a failed `result` before the claim, and its `reason` names the timeout.
+- Two runs on one issue end as the claim tiebreak above describes: one run works the issue and the other's claim is refused.
+
 ## Compatibility rules
 
 - Additive changes keep the major: a new event type, or a new optional field.
