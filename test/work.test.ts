@@ -2,6 +2,7 @@
 import { mock, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   appendFileSync,
   chmodSync,
@@ -69,6 +70,8 @@ exit 0
  * where a comment's n is its ID (from 101 up, in timeline/next); the timeline API prints them as one page, through its --jq.
  * FAKE_GH_FAIL=1 fails every call like no network; FAKE_GH_FAIL_CMD="issue edit" (or that in $FAKE_DIR/fail-cmd) fails just that one;
  * that in $FAKE_DIR/fail-once fails it once; a number in $FAKE_DIR/fail-edits fails that many "issue edit" calls, the first ones.
+ * FAKE_GH_RENDEZVOUS=<dir> holds each Claim Gate read until two runs have reached theirs, so both pass it before either
+ * claims; it fails the read after 10 s alone.
  */
 const FAKE_GH = `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_DIR/gh-calls"
@@ -80,13 +83,20 @@ prev=; jq=; for a; do if [ "$prev" = --jq ]; then jq=$a; fi; prev=$a; done
 t=$FAKE_DIR/timeline
 case "$1 $2" in
   "issue view")
+    if [ -n "$jq" ] && [ -n "\${FAKE_GH_RENDEZVOUS:-}" ]; then
+      touch "$FAKE_GH_RENDEZVOUS/$$"; i=0
+      while [ "$(ls "$FAKE_GH_RENDEZVOUS" | wc -l)" -lt 2 ]; do
+        i=$((i + 1)); if [ "$i" -gt 200 ]; then echo "fake gh: no other run at the Claim Gate" >&2; exit 1; fi; sleep 0.05
+      done
+    fi
     if [ -n "$jq" ]; then { cat "$FAKE_DIR/gate" 2>/dev/null || echo '{"labels":[{"name":"ready-for-agent"}],"assignees":[]}'; } | jq -r "$jq"; exit; fi
     cat "$FAKE_DIR/issue" 2>/dev/null || echo '{"labels":[{"name":"agent:working"}],"assignees":[{"login":"'"\${FAKE_GH_LOGIN:-me}"'"}]}'; exit 0;;
   "issue comment")
     body=$(cat)
     case "$body" in
       *"<!-- factory-claim "*)
-        mkdir -p "$t"; id=$(( $(cat "$t/next" 2>/dev/null || echo 100) + 1 )); echo "$id" > "$t/next"
+        # Locked until exit, so two runs' comments get two IDs, and no comment shows before one with a lower ID.
+        mkdir -p "$t"; exec 9>>"$t/next"; flock 9; n=$(cat "$t/next"); id=$(( \${n:-100} + 1 )); echo "$id" > "$t/next"
         printf '%s' "$body" | jq -Rsc --argjson id "$id" --arg login "\${FAKE_GH_LOGIN:-me}" '{event: "commented", id: $id, body: ., user: {login: $login}}' > "$t/$id";;
       *) printf '%s' "$body" > "$FAKE_DIR/comment";;
     esac; exit 0;;
@@ -242,6 +252,7 @@ function setup(
     runs,
     closes: () => closes,
     deps,
+    env: fullEnv,
     work: (...args: string[]) => workOn("7", ...args),
     workOn,
 
@@ -613,6 +624,184 @@ test("a run on the same issue that loses the claim leaves the live run's dir alo
   });
   assert.equal(r.a.outcome, "pr_opened");
   assert.equal(r.packages, "libpng-dev\n");
+});
+
+/**
+ * A child process's script that runs work() as main does under --events, on `deps` but with a fake Sandcastle as in
+ * setup(): its agent records `pkg` in its run dir and writes its agent log, as Sandcastle would.
+ */
+const runAlone = (
+  deps: Pick<Deps, "root" | "gitBaseUrl" | "devcontainerCli" | "logs">,
+  issue: string,
+  pkg: string,
+) => `
+const src = (file) => import(new URL(file, ${JSON.stringify(new URL("../src/", import.meta.url).href)}));
+const { emit, exitCode, jsonEvents, logTo } = await src("events.ts");
+const { resultOf, work } = await src("work.ts");
+const { docker } = await import(${JSON.stringify(import.meta.resolve("@ai-hero/sandcastle/sandboxes/docker"))});
+const { mkdirSync, writeFileSync } = await import("node:fs");
+const { dirname, join } = await import("node:path");
+const deps = ${JSON.stringify(deps)};
+let runDir;
+logTo(deps.logs);
+jsonEvents();
+const result = await resultOf(work(["acme/widget-api", ${JSON.stringify(issue)}], process.env, {
+  ...deps,
+  events: true,
+  docker: (options) => {
+    runDir = options.mounts.find((m) => m.sandboxPath === ${JSON.stringify(RUN_MOUNT)}).hostPath;
+    return docker(options);
+  },
+  createSandbox: async ({ branch }) => ({
+    branch,
+    exec: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+    run: async ({ logging }) => {
+      writeFileSync(join(runDir, "packages-added"), ${JSON.stringify(`${pkg}\n`)});
+      mkdirSync(dirname(logging.path), { recursive: true });
+      writeFileSync(logging.path, "");
+      return { ...${JSON.stringify(RETURNED)}, logFilePath: logging.path };
+    },
+    close: async () => ({}),
+  }),
+}));
+emit(result);
+process.exitCode = exitCode(result);
+`;
+
+/**
+ * Two --events runs on `issues` of acme/widget-api, each its own process as in production, started at the same
+ * moment in one factory root. Each has its own fake gh, but one timeline when both are on one issue, and both pass
+ * the Claim Gate before either claims. Returns the root, and per run its issue, package, stdout events and exit code.
+ */
+async function together(issues: [string, string]) {
+  const fakes = issues.map(() => setup({ "composer.json": composerJson }));
+  const { root, deps } = fakes[0];
+  if (issues[0] === issues[1]) {
+    mkdirSync(join(fakes[0].fake, "timeline"));
+    symlinkSync(
+      join(fakes[0].fake, "timeline"),
+      join(fakes[1].fake, "timeline"),
+    );
+  }
+  const gate = join(dirname(root), "gate");
+  mkdirSync(gate);
+  const runs = await Promise.all(
+    fakes.map(async (s, i) => {
+      const [issue, pkg] = [issues[i], ["libpng-dev", "libzip-dev"][i]];
+      openPr(s, `agent/issue-${issue}`);
+      const child = spawn(
+        process.execPath,
+        ["--input-type=module", "-e", runAlone(deps, issue, pkg)],
+        {
+          env: { ...s.env, FAKE_GH_RENDEZVOUS: gate },
+          stdio: ["ignore", "pipe", "inherit"],
+        },
+      );
+      let out = "";
+      child.stdout.setEncoding("utf8").on("data", (chunk) => (out += chunk));
+      const [code] = await once(child, "close");
+      return {
+        issue,
+        pkg,
+        events: assertProtocol(out.trimEnd().split("\n")),
+        code,
+      };
+    }),
+  );
+  return { root, runs };
+}
+
+/** The events of `type` in `events`, without their timestamps. */
+const ofType = (events: Record<string, unknown>[], type: string) =>
+  events.filter((e) => e.type === type).map(({ ts: _ts, ...e }) => e);
+
+test("two runs started at the same moment on two issues of one repo each claim theirs, open their own PR and log apart, and both their packages reach the Package List", async () => {
+  const { root, runs } = await together(["7", "8"]);
+  const builds = join(root, ".logs/builds/acme/widget-api");
+  for (const { issue, pkg, events, code } of runs) {
+    const result = events.at(-1);
+    assert.match(
+      result.log,
+      logPath(root, "agents", `${issue}-claude-code-claude-opus-5-5`),
+    );
+    assert.ok(existsSync(result.log), result.log);
+    assert.deepEqual(ofType(events, "result"), [
+      {
+        type: "result",
+        outcome: "pr_opened",
+        branch: `agent/issue-${issue}`,
+        commits: 0,
+        pr: "https://github.com/acme/widget-api/pull/12",
+        log: result.log,
+      },
+    ]);
+    assert.equal(code, 0);
+    assert.deepEqual(ofType(events, "claim"), [
+      { type: "claim", issue, claimed: true },
+    ]);
+    assert.deepEqual(
+      ofType(events, "message").filter((e) =>
+        String(e.text).startsWith("added to"),
+      ),
+      [
+        {
+          type: "message",
+          level: "info",
+          text: `added to Package List: ${pkg}`,
+        },
+      ],
+    );
+    assert.equal(
+      readdirSync(builds).filter((f) =>
+        logPath(
+          root,
+          "builds",
+          `${issue}-build-sandcastle-acme__widget-api-dev`,
+        ).test(join(builds, f)),
+      ).length,
+      1,
+    );
+  }
+  assert.deepEqual(
+    readFileSync(join(root, ".overrides/acme__widget-api/packages"), "utf8")
+      .split(/(?<=\n)/)
+      .sort(),
+    ["libpng-dev\n", "libzip-dev\n"],
+  );
+  assert.deepEqual(readdirSync(join(root, ".runs/acme__widget-api")), []);
+});
+
+test("of two runs started at the same moment on one issue, one claims and opens its PR, and the other is refused and deletes its claim comment", async () => {
+  const { root, runs } = await together(["7", "7"]);
+  const won = runs.filter((r) => r.code === 0);
+  const lost = runs.filter((r) => r.code !== 0);
+  const results = JSON.stringify(runs.map((r) => r.events.at(-1)));
+  assert.equal(won.length, 1, results);
+  assert.equal(lost.length, 1, results);
+  assert.deepEqual(ofType(won[0].events, "claim"), [
+    { type: "claim", issue: "7", claimed: true },
+  ]);
+  assert.equal(won[0].events.at(-1).outcome, "pr_opened");
+  assert.deepEqual(ofType(lost[0].events, "claim"), [
+    {
+      type: "claim",
+      issue: "7",
+      claimed: false,
+      reason: "another run claimed #7 first (claim comment 101 by me)",
+    },
+  ]);
+  assert.deepEqual(ofType(lost[0].events, "result"), [
+    { type: "result", outcome: "failed", reason: "claim refused" },
+  ]);
+  assert.equal(lost[0].code, 1);
+  assert.deepEqual(readdirSync(join(dirname(root), "fake/timeline")).sort(), [
+    "101",
+    "next",
+  ]);
+  assert.equal(
+    readFileSync(join(root, ".overrides/acme__widget-api/packages"), "utf8"),
+    `${won[0].pkg}\n`,
+  );
 });
 
 test("a run removes its run dir when it ends, whether its agent opened a PR or failed", async () => {
