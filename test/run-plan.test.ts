@@ -88,7 +88,7 @@ test("joins owner and repo with __ for the image tag and token, and clones under
   assert.equal(p.target.repo, "acme/widget-api");
   assert.equal(p.target.issue, "42");
   assert.equal(p.target.clonePath, ".repos/acme/widget-api");
-  assert.equal(p.image.name, "sandcastle:acme__widget-api");
+  assert.equal(p.image.name, "sandcastle:acme__widget-api-dev");
   assert.equal(p.target.ghToken, "gh");
   assert.equal(p.target.claudeToken, "claude");
 });
@@ -99,7 +99,7 @@ test("lowercases the image tag and uppercases the token name", () => {
     { CLAUDE_CODE_OAUTH_TOKEN: "c", GH_TOKEN_ACME__WIDGET_API: "per-repo" },
     anyOverride,
   );
-  assert.equal(p.image.name, "sandcastle:acme__widget.api");
+  assert.equal(p.image.name, "sandcastle:acme__widget.api-dev");
   assert.equal(p.target.ghToken, "per-repo");
 });
 
@@ -137,16 +137,16 @@ test("names the expected token variable when a token is missing", () => {
   );
 });
 
-test("stops when the image tag would exceed 128 characters", () => {
+test("stops when the image tag, with its Factory Version, would exceed 128 characters", () => {
   const owner = "o".repeat(39);
   const env = { CLAUDE_CODE_OAUTH_TOKEN: "c", GH_TOKEN: "g" };
   assert.ok(
-    !("stop" in tryPlan([`${owner}/${"r".repeat(87)}`, "1"], env, anyOverride)),
+    !("stop" in tryPlan([`${owner}/${"r".repeat(83)}`, "1"], env, anyOverride)),
   );
   assert.deepEqual(
-    tryPlan([`${owner}/${"r".repeat(88)}`, "1"], env, anyOverride),
+    tryPlan([`${owner}/${"r".repeat(84)}`, "1"], env, anyOverride),
     {
-      stop: `image tag ${owner}__${"r".repeat(88)} is over Docker's 128-character limit`,
+      stop: `image tag ${owner}__${"r".repeat(84)}-dev is over Docker's 128-character limit`,
     },
   );
 });
@@ -427,12 +427,12 @@ test("a non-compose devcontainer is the Base Image, built as sandcastle-base:<ow
     );
     assert.deepEqual(p.base.devcontainer, {
       config,
-      image: "sandcastle-base:acme__widget-api",
+      image: "sandcastle-base:acme__widget-api-dev",
     });
     assert.equal(p.base.source, `using devcontainer ${config}`);
     assert.equal(
       p.image.dockerfile.match(/^FROM .*/m)?.[0],
-      "FROM sandcastle-base:acme__widget-api",
+      "FROM sandcastle-base:acme__widget-api-dev",
     );
     assert.match(p.image.dockerfile, /useradd .*agent/);
   }
@@ -1292,4 +1292,49 @@ test("P3: stops on a devcontainer image that isn't an image reference", () => {
       stop: `.devcontainer/devcontainer.json in acme/widget-api has image "--help", which isn't an image reference`,
     },
   );
+});
+
+test("each Factory Version builds its own image names for one Target Repo; the shared state keeps one name", () => {
+  const devcontainer = repoFiles({ ".devcontainer.json": jsonc });
+  const [a, b] = ["0123456789ab", "ba9876543210"].map((v) =>
+    plan(
+      ["acme/widget-api", "1"],
+      { ...env, FACTORY_VERSION: v },
+      devcontainer,
+    ),
+  );
+  assert.equal(a.image.name, "sandcastle:acme__widget-api-0123456789ab");
+  assert.equal(b.image.name, "sandcastle:acme__widget-api-ba9876543210");
+  assert.equal(
+    a.base.devcontainer?.image,
+    "sandcastle-base:acme__widget-api-0123456789ab",
+  );
+  assert.equal(
+    b.base.devcontainer?.image,
+    "sandcastle-base:acme__widget-api-ba9876543210",
+  );
+  assert.equal(a.run.dirs, b.run.dirs);
+  assert.equal(a.image.packageList, b.image.packageList);
+});
+
+test("a run started without the Launcher builds the -dev image; an unsafe FACTORY_VERSION stops", () => {
+  for (const e of [env, { ...env, FACTORY_VERSION: "" }]) {
+    assert.equal(
+      plan(["acme/widget-api", "1"], e).image.name,
+      "sandcastle:acme__widget-api-dev",
+    );
+  }
+  for (const v of ["a b", "x;rm", "../x", "v/1", "a:b"]) {
+    assert.deepEqual(
+      tryPlan(
+        ["acme/widget-api", "1"],
+        { ...env, FACTORY_VERSION: v },
+        anyOverride,
+      ),
+      {
+        stop: `FACTORY_VERSION must be letters, digits, ".", "_" or "-", got ${JSON.stringify(v)}`,
+      },
+      v,
+    );
+  }
 });

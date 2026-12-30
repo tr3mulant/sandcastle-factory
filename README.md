@@ -5,7 +5,7 @@ Runs a coding agent on GitHub issues, one sandboxed Docker container per task, u
 ## First run
 
 ```
-npm install
+npm run sync
 ```
 
 Create `.env` (gitignored) with:
@@ -25,7 +25,7 @@ Repo token permissions: Contents, Issues and Pull requests read/write. The per-r
 The factory picks the Target Repo's Base Image (its toolchain), first match wins:
 
 1. **Override:** a toolchain-only Dockerfile you wrote at `.overrides/<owner>__<repo>/Dockerfile` (gitignored). That folder is also the build context, so the Dockerfile can `COPY` files next to it.
-2. **Devcontainer:** the repo's own `.devcontainer/devcontainer.json` (or `.devcontainer.json`). It's built every run with `devcontainer build` (installed by `npm install`) as `sandcastle-base:<owner>__<repo>`, with no lifecycle commands and no UID remap. Compose-based devcontainers (`dockerComposeFile`) are ignored. A failed devcontainer build stops the run; it never falls back. To skip a devcontainer that's broken or not meant for you, create an empty `.overrides/<owner>__<repo>/skip-devcontainer` file.
+2. **Devcontainer:** the repo's own `.devcontainer/devcontainer.json` (or `.devcontainer.json`). It's built every run with `devcontainer build` (installed by the sync) as `sandcastle-base:<owner>__<repo>-<version>`, with no lifecycle commands and no UID remap. Compose-based devcontainers (`dockerComposeFile`) are ignored. A failed devcontainer build stops the run; it never falls back. To skip a devcontainer that's broken or not meant for you, create an empty `.overrides/<owner>__<repo>/skip-devcontainer` file.
 3. **Detection:** the factory reads the files the repo already declares, at `origin/HEAD`, and detects each Stack it finds:
    - **PHP** (`composer.json`): `php:<version>-cli-trixie`, the lowest of 8.2–8.5 that `require.php` allows (the newest when it says nothing), with exactly the `ext-*` extensions listed in `composer.json` and `composer.lock`, plus Composer. Installs with `composer install`.
    - **Python** (`pyproject.toml` or `requirements.txt`): `python:<version>-slim-trixie`, 3.11–3.15, from `.python-version`, else the lowest that `requires-python` allows, else the newest. A `uv.lock` adds uv and installs with `uv sync --frozen`; a `poetry.lock` adds Poetry and installs with `poetry install`; a `requirements.txt` installs with `pip install -r requirements.txt`.
@@ -76,20 +76,20 @@ The token starts with `sk-ant-oat01-` and uses your Claude subscription. Use the
 npm run work -- <owner>/<repo> <issue-number>
 ```
 
-| Command                                   | Does                                                                                                    |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `npm run work -- <owner>/<repo> <n>`      | Starts a run. Never touches the factory checkout.                                                       |
-| `npm run sync`                            | `git pull --ff-only`, then `npm ci` when `package-lock.json` is newer than the last successful install. |
-| `npm run work:sync -- <owner>/<repo> <n>` | `sync`, then `work`. A failed sync stops it before the run.                                             |
+| Command                                   | Does                                                                                                                                                                 |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run work -- <owner>/<repo> <n>`      | Starts a run through `launcher.sh`, on the Factory Version `current` points at.                                                                                      |
+| `npm run sync`                            | `git pull --ff-only`, then builds the commit as `versions/<commit>/` with its own `npm ci`, points `current` at it, and removes idle old versions with their images. |
+| `npm run work:sync -- <owner>/<repo> <n>` | `sync`, then `work`. A failed sync stops it before the run.                                                                                                          |
 
-Update the factory with `npm run sync`, not plain `git pull`: a pull alone leaves the old `node_modules`. A failed install retries on the next sync. `sync` and `work:sync` change the checkout, so use them while no run is live.
+Update the factory with `npm run sync`, not plain `git pull`: a pull alone builds no Factory Version. A sync never changes the code a live run uses, so it is safe while runs are live; it is refused while two older versions still have live runs. A failed install retries on the next sync.
 
 A run:
 
 - clones the Target Repo into `.repos/<owner>/<repo>` on first use, or fetches `origin` on later runs. The token is passed to git through a one-shot credential helper, so it never lands in the clone's `.git/config` or remote URL. `.sandcastle/` (Sandcastle's scratch folder) is added to the clone's `.git/info/exclude`. Runs on one Target Repo take turns at this step, holding `.repos/.locks/<owner>__<repo>` with Linux `flock(1)`; a run that waits longer than `FACTORY_CLONE_TIMEOUT` for it stops before the claim.
 - deletes the clone's local `agent/*` branches whose newest PR is merged or closed, printing `pruned agent/issue-<n> (PR #<m> merged)` for each. Branches with an open PR or no PR, branches with commits their PR never got, and branches checked out in a worktree, stay. A failed lookup only warns. This is why a re-run of an issue whose PR was closed starts fresh from `origin/HEAD`.
 - runs the Claim Gate and claims the issue, on the host before any build: it stops unless the issue has `ready-for-agent` and no assignee, then assigns the token's owner, swaps `ready-for-agent` → `agent:working` and posts a claim comment (of two runs that claim at once, the lower comment ID wins), printing `claimed #<n>`. A refusal, a lost tie, or any `gh` failure here, prints `#<n> not claimed: <why>` and stops the run with `claim refused`. From here on, any failure hands the issue back (under `--events`, the Frontend does).
-- builds `sandcastle:<owner>__<repo>` (lowercased) and prints which base it used, a `building image …` line before each build and `image ready: …` after it (`using override Dockerfile`, `using devcontainer <path>`, or e.g. `detected: php 8.4, ext intl gd, composer`). Docker's layer cache decides what rebuilds, so a run with nothing changed takes a second or so. The agent and its skills rebuild once a day (a `CACHE_DATE` build arg set to today sits just above their install); the toolchain layers stay cached. Build output goes to a build log (see [Logs](#logs)). A failed build is retried once; a second failure stops the run, shows the log's last 100 lines and its path, and prints the `--fresh` command to run (and, with a Package List, the list's path, since `--fresh` never touches it).
+- builds `sandcastle:<owner>__<repo>-<version>` (lowercased; `<version>` is the Factory Version's commit, or `dev` for a run started without the Launcher) and prints which base it used, a `building image …` line before each build and `image ready: …` after it (`using override Dockerfile`, `using devcontainer <path>`, or e.g. `detected: php 8.4, ext intl gd, composer`). Docker's layer cache decides what rebuilds, so a run with nothing changed takes a second or so. The agent and its skills rebuild once a day (a `CACHE_DATE` build arg set to today sits just above their install); the toolchain layers stay cached. Build output goes to a build log (see [Logs](#logs)). A failed build is retried once; a second failure stops the run, shows the log's last 100 lines and its path, and prints the `--fresh` command to run (and, with a Package List, the list's path, since `--fresh` never touches it).
 - branches `agent/issue-<n>` from `origin/HEAD` in a Sandcastle worktree, so the clone's own working tree is never touched.
 - prints the run's progress as plain lines (safe under `nohup … > out.log`): the install outcome, the agent's prose and a `▸ <tool>: <argument>` line per tool call. Everything the agent does goes to its agent log (see [Logs](#logs)). The last line is always the result: `done: PR <url> (<k> commits on agent/issue-<n>)`, `done: no PR …` when the agent marked itself blocked, or `failed: <reason>` (including an agent that stopped without signaling it finished).
 

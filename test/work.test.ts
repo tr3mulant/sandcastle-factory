@@ -321,7 +321,7 @@ test("a run clones the Target Repo, builds its image and starts Sandcastle", asy
   );
   assert.match(
     s.calls()[0],
-    /^docker build -t sandcastle:acme__widget-api .* -f - .*\.overrides\/acme__widget-api$/,
+    /^docker build -t sandcastle:acme__widget-api-dev .* -f - .*\.overrides\/acme__widget-api$/,
   );
   assert.equal(s.runs.length, 1);
   const [created] = s.created;
@@ -479,13 +479,13 @@ test("B2: a build that fails twice shows its last 100 lines, its log and the --f
   );
   assert.match(
     s.faked("comment"),
-    /image build failed twice for sandcastle:acme__widget-api/,
+    /image build failed twice for sandcastle:acme__widget-api-dev/,
   );
   assert.ok(error.startsWith(`${tail100}\n`), error.slice(0, 300));
   const log = error.match(/Full output: (\S+)$/m)?.[1] ?? "";
   assert.match(
     log,
-    logPath(s.root, "builds", "7-build-sandcastle-acme__widget-api"),
+    logPath(s.root, "builds", "7-build-sandcastle-acme__widget-api-dev"),
   );
   assert.ok(error.includes("npm run work -- acme/widget-api 7 --fresh"), error);
   assert.match(readFileSync(log, "utf8"), /^output line 1$/m);
@@ -723,7 +723,7 @@ test("P2: a failed devcontainer build names the devcontainer's image", async () 
   );
   assert.match(
     (await failedBuild(s)).error,
-    /image build failed twice for sandcastle-base:acme__widget-api\./,
+    /image build failed twice for sandcastle-base:acme__widget-api-dev\./,
   );
 });
 
@@ -1907,8 +1907,8 @@ test("a run prints its build, claim, Steps and install, then relays the agent's 
     out.log.filter((l) => !l.startsWith("detected")),
     [
       "claimed #7",
-      "building image sandcastle:acme__widget-api (a first build can take a few minutes)",
-      "image ready: sandcastle:acme__widget-api",
+      "building image sandcastle:acme__widget-api-dev (a first build can take a few minutes)",
+      "image ready: sandcastle:acme__widget-api-dev",
       "starting the sandbox",
       "installing dependencies",
       "install failed, handed to the agent",
@@ -2320,7 +2320,7 @@ test("the Claim Gate and the claim run on the host before the image build, then 
   );
   assert.deepEqual(lines.slice(0, 2), [
     "claimed #7",
-    "building image sandcastle:acme__widget-api (a first build can take a few minutes)",
+    "building image sandcastle:acme__widget-api-dev (a first build can take a few minutes)",
   ]);
   // Only git's credential setup runs as the sandbox starts: no gate or claim there.
   assert.deepEqual(s.created[0].hooks, {

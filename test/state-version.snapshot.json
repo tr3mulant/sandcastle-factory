@@ -27,6 +27,6 @@
   "logs": {
     "factory": "<logs>/factory/2026-12-20.log",
     "agent": "<logs>/agents/Acme/Widget-API/2026-12-20T143005Z-7-claude-code-claude-opus-5-5.log",
-    "build": "<logs>/builds/Acme/Widget-API/2026-12-20T143005Z-7-build-sandcastle-acme__widget-api.log"
+    "build": "<logs>/builds/Acme/Widget-API/2026-12-20T143005Z-7-build-sandcastle-acme__widget-api-dev.log"
   }
 }
