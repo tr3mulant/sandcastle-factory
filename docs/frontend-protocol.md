@@ -5,12 +5,12 @@ How a [Frontend](../GLOSSARY.md) (a program that runs the factory for a dev) dri
 ## Entry point
 
 ```
-node_modules/.bin/tsx --env-file=.env src/main.ts <owner>/<repo> <issue-number> [--fresh] [--events] [--signature <text>]
+sh <factory root>/launcher.sh <owner>/<repo> <issue-number> [--fresh] [--events] [--signature <text>]
 ```
 
-Run it with the factory checkout as the working directory. A Frontend never starts a run through `npm run work`: `npm run` writes its own banner to stdout ahead of the `version` line.
+`launcher.sh` is the Launcher, a file in the factory root. Call it with `sh` by its path, from any working directory: the Launcher changes to the root itself. It starts the run on the Factory Version that new runs use. A Frontend never starts a run through `npm run work`: `npm run` writes its own banner to stdout ahead of the `version` line.
 
-This entry point never updates the factory. Updating the checkout is the Frontend's step, or the dev's, done while no run is live. That step can be `npm run sync`: `git pull --ff-only`, then `npm ci` when the lockfile changed. `npm run work` stays the command for a dev at a terminal.
+This entry point never updates the factory. The update is the Frontend's step, or the dev's: `npm run sync` in the factory root. A sync is safe while runs are live, because it never changes the code a live run uses. The [README](../README.md#run-one-issue) says what a sync does. A sync that Drains refuses the runs that start meanwhile (see `retryable` under [Output](#output)). `npm run work` stays the command for a dev at a terminal.
 
 - `--events`: stdout carries the protocol (below). Without it, the run prints console lines for a dev and nothing here applies.
 - `--fresh`: rebuild the image from scratch.
@@ -97,4 +97,4 @@ The factory claims the issue through the Claim Gate. When two runs pass it at on
 - Additive changes keep the major: a new event type, or a new optional field.
 - A Frontend must ignore event types and fields it doesn't recognize.
 - A breaking change bumps the major: a new `result.outcome` value, a new exit code, or renaming, removing or changing the meaning of anything.
-- A Frontend must reject a `protocol` major it doesn't support. An update of the checkout can move the factory to a new major between two runs: the Frontend's own update, or a dev's `npm run sync` (or `npm run work:sync`) in the same checkout.
+- A Frontend must reject a `protocol` major it doesn't support. A sync can move the factory to a new major: the Frontend's own sync, or a dev's `npm run sync` (or `npm run work:sync`) in the same root. A run that is live stays on the Factory Version it started on, so two live runs can be on different majors at once. The `version` line on each run says which major that run speaks.
