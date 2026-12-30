@@ -5,7 +5,6 @@ import { execFileSync, spawn } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -136,11 +135,6 @@ function setup(
   const bin = join(dir, "bin");
   const source = join(dir, "source");
   for (const d of [root, fake, bin, source]) mkdirSync(d);
-  mkdirSync(join(root, "src"));
-  copyFileSync(
-    new URL("../src/factory-layer.Dockerfile", import.meta.url),
-    join(root, "src/factory-layer.Dockerfile"),
-  );
   for (const [file, text] of Object.entries(files)) {
     mkdirSync(dirname(join(source, file)), { recursive: true });
     writeFileSync(join(source, file), text);
@@ -315,7 +309,16 @@ test("a run clones the Target Repo, builds its image and starts Sandcastle", asy
   );
   const dockerfile = s.faked("docker.1.stdin");
   assert.match(dockerfile, /^FROM php:8\.4-cli-trixie$/m);
-  assert.match(dockerfile, /useradd .*agent/);
+  // The Factory Layer comes from beside the code: root has no src/.
+  assert.ok(!existsSync(join(s.root, "src")));
+  assert.ok(
+    dockerfile.includes(
+      readFileSync(
+        new URL("../src/factory-layer.Dockerfile", import.meta.url),
+        "utf8",
+      ),
+    ),
+  );
   assert.match(
     s.calls()[0],
     /^docker build -t sandcastle:acme__widget-api .* -f - .*\.overrides\/acme__widget-api$/,

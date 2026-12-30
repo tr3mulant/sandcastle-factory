@@ -1,6 +1,6 @@
 import type { Files, Reader } from "./detect/stack.ts";
 import { detectionBase, STACK_PRIORITY } from "./detection.ts";
-import { buildDockerfile, FACTORY_LAYER } from "./dockerfile.ts";
+import { buildDockerfile } from "./dockerfile.ts";
 import { parsePackageList } from "./package-list.ts";
 import { isStop, type Stop } from "./stop.ts";
 import { parseTarget, type Target } from "./target.ts";
@@ -94,7 +94,7 @@ type Base = RunPlan["base"] & { dockerfile: string };
  * the factory checkout's files to either a stop reason or what one run needs. No fs, network or
  * process access, so it can be tested alone.
  *
- * factory sees the factory checkout (Overrides and the Factory Layer); targetRepo sees the Target Repo's files.
+ * factory sees the factory checkout (Overrides); targetRepo sees the Target Repo's files.
  */
 export function planRun(
   args: readonly string[],
@@ -124,16 +124,13 @@ export function planRun(
   const packageList = `${overrides}/packages`;
   const packages = parsePackageList(read(packageList) ?? "", packageList);
   if (isStop(packages)) return packages;
-  const factoryLayer = read(FACTORY_LAYER);
-  if (factoryLayer === undefined)
-    return { stop: `${FACTORY_LAYER} is missing from the factory checkout` };
   return {
     target,
     base: { source: base.source, devcontainer: base.devcontainer },
     // Every Base Image (Override, devcontainer or Detection) gets the Factory Layer.
     image: {
       name: `sandcastle:${tag}`,
-      dockerfile: buildDockerfile(base.dockerfile, factoryLayer, packages),
+      dockerfile: buildDockerfile(base.dockerfile, packages),
       context: overrides,
       packageList,
       packages,

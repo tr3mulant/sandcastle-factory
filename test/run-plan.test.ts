@@ -42,20 +42,11 @@ const files = (read: Reader = () => undefined) => ({
   read,
   exists: (path: string) => read(path) !== undefined,
 });
-const FACTORY_LAYER = readFileSync(
-  new URL("../src/factory-layer.Dockerfile", import.meta.url),
-  "utf8",
-);
-// Every factory checkout has the Factory Layer.
-const withLayer =
-  (factory: Reader = () => undefined): Reader =>
-  (path) =>
-    path === "src/factory-layer.Dockerfile" ? FACTORY_LAYER : factory(path);
 const tryPlan = (
   args: string[],
   e: Record<string, string | undefined>,
   { factory, repo }: Fixture,
-) => planRun(args, e, files(withLayer(factory)), files(repo));
+) => planRun(args, e, files(factory), files(repo));
 
 function plan(
   args: string[],
@@ -1119,15 +1110,6 @@ USER root
 RUN apt-get update && apt-get install -y ffmpeg && rm -rf /var/lib/apt/lists/*
 USER agent
 `,
-  );
-});
-
-test("stops when the factory checkout has no Factory Layer", () => {
-  assert.deepEqual(
-    planRun(["acme/widget-api", "1"], env, files(overrideFile), files()),
-    {
-      stop: "src/factory-layer.Dockerfile is missing from the factory checkout",
-    },
   );
 });
 
