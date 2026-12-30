@@ -5,8 +5,12 @@ Runs a coding agent on GitHub issues, one sandboxed Docker container per task, u
 ## First run
 
 ```
+git clone git@github.com:tr3mulant/sandcastle-factory.git
+cd sandcastle-factory
 npm run sync
 ```
+
+This clone is the root that serves runs. To change the factory, work in a separate clone or worktree, not in the root: a sync fast-forwards the root, and fails when it can't.
 
 Create `.env` (gitignored) with:
 
