@@ -477,7 +477,12 @@ export async function work(
         timeout: lease(cloneLimit),
       });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ETIMEDOUT") throw error;
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === "ENOENT")
+        throw new StopError(
+          "flock(1) not found: install util-linux, the factory needs it to lock a Target Repo's clone",
+        );
+      if (code !== "ETIMEDOUT") throw error;
       throw new StopError(
         `another run on ${repo} holds ${lockFile}; gave up after ${cloneLimit.timeout} s: set FACTORY_CLONE_TIMEOUT (seconds) to wait longer`,
       );

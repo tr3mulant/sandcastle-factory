@@ -377,15 +377,15 @@ test("a second run fetches instead of cloning, and merges the agent's packages i
   const s = setup({ "composer.json": composerJson });
   await s.work();
   s.relabel();
+  // The dev's own line: the merge appends after it and never rewrites the file.
+  const packages = join(s.root, ".overrides/acme__widget-api/packages");
+  writeFileSync(packages, "git\n");
   s.box.run = () => {
     writeFileSync(join(s.mounted(), "packages-added"), "libpng-dev\n");
     return RETURNED;
   };
   await s.work();
-  assert.equal(
-    readFileSync(join(s.root, ".overrides/acme__widget-api/packages"), "utf8"),
-    "libpng-dev\n",
-  );
+  assert.equal(readFileSync(packages, "utf8"), "git\nlibpng-dev\n");
 });
 
 test("git uses the factory's token even when a credential helper is scoped to github.com", () => {
@@ -2420,6 +2420,23 @@ test("--events: a clone that hangs past FACTORY_CLONE_TIMEOUT fails the run with
     result.outcome === "failed" ? result.reason : "",
     /git timed out after 1 s: set FACTORY_CLONE_TIMEOUT \(seconds\)/,
   );
+});
+
+test("a host without flock(1) stops the run with the tool to install", async () => {
+  const s = setup({ "composer.json": composerJson });
+  const path = process.env.PATH;
+  process.env.PATH = s.fake; // no flock in here
+  try {
+    await assert.rejects(
+      s.work(),
+      (e: Error) =>
+        e instanceof StopError &&
+        e.message ===
+          "flock(1) not found: install util-linux, the factory needs it to lock a Target Repo's clone",
+    );
+  } finally {
+    process.env.PATH = path;
+  }
 });
 
 test("a run that can't get the repo lock within FACTORY_CLONE_TIMEOUT stops before it clones or fetches", async () => {
