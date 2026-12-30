@@ -20,10 +20,27 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const STATE = readFileSync(new URL("../src/state.ts", import.meta.url), "utf8");
+
+// A version's run: registers with this checkout's src/drain.ts on its own version's State
+// Version, then prints its refusal and exits 1, or prints "live" and stays live until killed.
+const STUB_MAIN = `
+import { registerRun } from ${JSON.stringify(new URL("../src/drain.ts", import.meta.url).href)};
+import { STATE_VERSION } from "./state.ts";
+const refused = registerRun(process.cwd(), STATE_VERSION);
+if (refused) {
+  console.log(JSON.stringify(refused));
+  process.exit(1);
+}
+console.log("live");
+setInterval(() => {}, 60_000);
+`;
+
 /**
  * A factory root: a real clone of a local bare origin, holding this checkout's sync.sh and
  * launcher.sh. npm and docker are stubs on PATH that append their calls to <dir>/calls. npm ci
- * installs a tsx that sleeps, so a run started through the Launcher stays live until killed.
+ * installs a tsx that runs the version's src/main.ts with node, and each commit carries a copy of
+ * this checkout's src/state.ts, so a run started through the Launcher registers as a real one does.
  */
 function factory() {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "sync-")));
@@ -35,7 +52,7 @@ function factory() {
     `#!/bin/sh
 echo "npm $* in \${PWD##*/}" >> ${calls}
 [ -e ${dir}/hang ] && { : > ${dir}/installing; exec sleep 30; }
-mkdir -p node_modules/.bin && printf '#!/bin/sh\\nexec sleep 30\\n' > node_modules/.bin/tsx && chmod +x node_modules/.bin/tsx
+mkdir -p node_modules/.bin && printf '#!/bin/sh\\nshift\\nexec ${process.execPath} "$@"\\n' > node_modules/.bin/tsx && chmod +x node_modules/.bin/tsx
 `,
     { mode: 0o755 },
   );
@@ -70,10 +87,19 @@ exit 0
   for (const file of ["sync.sh", "launcher.sh"]) {
     copyFileSync(new URL(`../${file}`, import.meta.url), join(work, file));
   }
-  writeFileSync(join(work, ".gitignore"), "/versions/\n/current\n");
+  writeFileSync(join(work, ".gitignore"), "/versions/\n/current\n/.drain/\n");
+  mkdirSync(join(work, "src"));
+  writeFileSync(join(work, "src/main.ts"), STUB_MAIN);
   let n = 0;
-  /** A new commit on origin; returns its Factory Version's directory. */
-  const push = () => {
+  /** A new commit on origin, on State Version `state`; returns its Factory Version's directory. */
+  const push = (state = 1) => {
+    writeFileSync(
+      join(work, "src/state.ts"),
+      STATE.replace(
+        /^export const STATE_VERSION = \d+;$/m,
+        `export const STATE_VERSION = ${state};`,
+      ),
+    );
     writeFileSync(join(work, "n"), String(++n));
     git(work, "add", ".");
     git(work, "commit", "-q", "-m", `commit ${n}`);
@@ -105,14 +131,28 @@ exit 0
         ? writeFileSync(join(dir, name), "")
         : rmSync(join(dir, name), { force: true }),
     exists: (name: string) => existsSync(join(dir, name)),
-    /** A run on current, through the Launcher; resolves once it holds its version's lock. */
+    /** A run on current, through the Launcher; resolves once it registered and is live. */
     async launch() {
-      const v = readlinkSync(join(root, "current"));
-      const before = locks(root, v);
       const run = spawn("sh", ["launcher.sh"], { cwd: root, env });
       runs.push(run);
-      await until(() => locks(root, v) > before, "the run to lock");
+      let out = "";
+      run.stdout.on("data", (d) => (out += d));
+      await new Promise<void>((done, fail) => {
+        run.stdout.on("data", () => out.includes("live\n") && done());
+        run.on("exit", () => fail(new Error(`the run exited: ${out}`)));
+      });
       return run;
+    },
+    /** A run on current that a Drain refuses: its refusal, as the stub prints it, and exit code. */
+    refusedLaunch() {
+      const r = spawnSync("sh", ["launcher.sh"], {
+        cwd: root,
+        env,
+        encoding: "utf8",
+        // A run that isn't refused stays live.
+        timeout: 10_000,
+      });
+      return { status: r.status, refusal: JSON.parse(r.stdout) };
     },
     stopRuns: () => runs.forEach((r) => r.kill()),
   };
@@ -276,4 +316,113 @@ test("cleanup removes each idle old version with its images, and leaves one with
   f.flag("docker-fails", false);
   assert.equal(f.sync().status, 0);
   assert.ok(!existsSync(join(f.root, second)));
+});
+
+/** A sync in the background, and its stderr so far. */
+function backgroundSync(f: ReturnType<typeof factory>) {
+  const sync = f.syncInBackground();
+  let stderr = "";
+  sync.stderr!.on("data", (d) => (stderr += d));
+  const exited = new Promise<number | null>((done) => sync.on("exit", done));
+  return { sync, exited, stderr: () => stderr };
+}
+
+test("a sync to another State Version waits for the old runs, refuses new ones meanwhile, then switches", async (t) => {
+  const f = factory();
+  t.after(f.stopRuns);
+  assert.equal(f.sync().status, 0);
+  const run = await f.launch();
+  const next = f.push(2);
+  const s = backgroundSync(f);
+  t.after(() => s.sync.kill("SIGKILL"));
+  const waiting = `draining: waiting for 1 run on State Version 1 to end before ${next} (State Version 2) becomes current. New runs are refused until then; kill this sync to cancel\n`;
+  await until(() => s.stderr() === waiting, "the sync to wait");
+
+  assert.deepEqual(f.refusedLaunch(), {
+    status: 1,
+    refusal: {
+      type: "result",
+      outcome: "failed",
+      reason:
+        "the factory is updating: a sync waits for 1 run on State Version 1 to end; start this run again when the sync ends",
+      retryable: true,
+    },
+  });
+  assert.equal(f.current(), f.first);
+
+  run.kill();
+  assert.equal(await s.exited, 0, s.stderr());
+  assert.equal(s.stderr(), waiting);
+  assert.equal(f.current(), next);
+  assert.ok(!existsSync(join(f.root, f.first)));
+  await f.launch();
+});
+
+test("after the switch, the Drain holds until a Launcher still on the old version lets go, and that version goes", async (t) => {
+  const f = factory();
+  t.after(f.stopRuns);
+  assert.equal(f.sync().status, 0);
+  const run = await f.launch();
+  const next = f.push(2);
+  const s = backgroundSync(f);
+  t.after(() => s.sync.kill("SIGKILL"));
+  await until(() => s.stderr().startsWith("draining:"), "the sync to wait");
+  // A Launcher that read the old current and holds its marker, not yet started its run.
+  const launcher = spawn(
+    "sh",
+    [
+      "-c",
+      'exec 9<"$1/.ready"; flock -s 9; : > "$1/held"; while [ ! -e "$1/go" ]; do sleep 0.02; done',
+      "sh",
+      join(f.root, f.first),
+    ],
+    { stdio: "inherit" },
+  );
+  t.after(() => launcher.kill());
+  await until(
+    () => existsSync(join(f.root, f.first, "held")),
+    "the Launcher to lock",
+  );
+
+  run.kill();
+  await until(() => f.current() === next, "current to move");
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(s.sync.exitCode, null, "the sync still holds the Drain");
+  assert.equal(f.refusedLaunch().status, 1);
+
+  writeFileSync(join(f.root, f.first, "go"), "");
+  assert.equal(await s.exited, 0, s.stderr());
+  assert.ok(!existsSync(join(f.root, f.first)));
+});
+
+test("killing a waiting sync ends the Drain: a new run starts on the old version", async (t) => {
+  const f = factory();
+  t.after(f.stopRuns);
+  assert.equal(f.sync().status, 0);
+  await f.launch();
+  f.push(2);
+  const s = backgroundSync(f);
+  await until(() => s.stderr().startsWith("draining:"), "the sync to wait");
+  // Only the sh process: its blocking flock child lives on and must not keep the Drain held.
+  process.kill(s.sync.pid!, "SIGKILL");
+  await s.exited;
+
+  const run = await f.launch();
+  assert.equal(f.current(), f.first);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(run.exitCode, null, "the run stays live");
+});
+
+test("a sync to the same State Version switches at once with a run live", async (t) => {
+  const f = factory();
+  t.after(f.stopRuns);
+  assert.equal(f.sync().status, 0);
+  const run = await f.launch();
+  const next = f.push(1);
+  const r = f.sync();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr, "");
+  assert.equal(f.current(), next);
+  assert.ok(f.marked(f.first), "the live version stays");
+  assert.equal(run.exitCode, null);
 });
