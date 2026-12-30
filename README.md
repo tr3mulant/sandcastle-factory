@@ -4,6 +4,8 @@ Runs a coding agent on GitHub issues, one sandboxed Docker container per task, u
 
 ## First run
 
+The factory runs on Linux, macOS, and Windows through WSL. CI runs the test suite on Ubuntu and macOS, so a green macOS job means the suite passes with macOS's `sh`, bash 3.2 and BSD tools, and nothing more. CI makes no real run on macOS, because a real run needs Docker.
+
 ```
 git clone https://github.com/tr3mulant/sandcastle-factory.git
 cd sandcastle-factory
