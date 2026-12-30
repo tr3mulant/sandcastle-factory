@@ -82,7 +82,7 @@ npm run work -- <owner>/<repo> <issue-number>
 | `npm run sync`                            | `git pull --ff-only`, then builds the commit as `versions/<commit>/` with its own `npm ci`, points `current` at it, and removes idle old versions with their images. |
 | `npm run work:sync -- <owner>/<repo> <n>` | `sync`, then `work`. A failed sync stops it before the run.                                                                                                          |
 
-Update the factory with `npm run sync`, not plain `git pull`: a pull alone builds no Factory Version. A sync never changes the code a live run uses, so it is safe while runs are live; it is refused while two older versions still have live runs. A failed install retries on the next sync.
+Update the factory with `npm run sync`, not plain `git pull`: a pull alone builds no Factory Version. A sync never changes the code a live run uses, so it is safe while runs are live; it is refused while two older versions still have live runs. A failed install retries on the next sync. A sync to a version with another State Version Drains first: it says how many runs on the old State Version it waits for and stays in the foreground until they end, and a run started meanwhile stops at once with `failed: the factory is updating: …` and changes nothing. Killing the sync cancels the Drain, and the next sync starts it again.
 
 A run:
 
