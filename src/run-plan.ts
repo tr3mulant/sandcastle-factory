@@ -130,7 +130,7 @@ export function planRun(
     base: { source: base.source, devcontainer: base.devcontainer },
     // Every Base Image (Override, devcontainer or Detection) gets the Factory Layer.
     image: {
-      name: `sandcastle:${tag}`,
+      name: `sandcastle:${target.imageTag}`,
       dockerfile: buildDockerfile(base.dockerfile, packages),
       context: overrides,
       packageList,
@@ -149,7 +149,7 @@ export function planRun(
 
 /** The Target Repo's first non-compose devcontainer, if any (compose devcontainers aren't supported). */
 function devcontainerBase(
-  { repo, tag, fresh }: Target,
+  { repo, imageTag, fresh }: Target,
   read: Reader,
 ): Base | Stop | undefined {
   for (const config of [
@@ -184,7 +184,7 @@ function devcontainerBase(
       }
       pull = json.image as string;
     }
-    const image = `sandcastle-base:${tag}`;
+    const image = `sandcastle-base:${imageTag}`;
     return {
       dockerfile: `FROM ${image}`,
       source: `using devcontainer ${config}`,

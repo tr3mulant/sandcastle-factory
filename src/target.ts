@@ -10,8 +10,11 @@ export type Target = {
   repo: string;
   issue: string;
 
-  /** Lowercase <owner>__<repo>: the image tag and the Overrides folder name. */
+  /** Lowercase <owner>__<repo>: names the Overrides folder, the repo lock and `.runs/<tag>`, state every Factory Version shares. */
   tag: string;
+
+  /** <tag>-<Factory Version>: the Sandbox Image tag, so each Factory Version builds its own images. */
+  imageTag: string;
 
   /** Build with --pull --no-cache. The only refresh; Overrides, the clone and inputs stay as they are. */
   fresh: boolean;
@@ -78,12 +81,23 @@ export function parseTarget(
       stop: `.env needs CLAUDE_CODE_OAUTH_TOKEN and ${tokenVar} (or GH_TOKEN)`,
     };
   const tag = joined.toLowerCase();
-  if (tag.length > 128)
-    return { stop: `image tag ${tag} is over Docker's 128-character limit` };
+  // ponytail: a run started without the Launcher is "dev", so two such clones share one image tag,
+  // as every run did before Factory Versions; derive it from the code's directory if that matters.
+  const version = env.FACTORY_VERSION || "dev";
+  if (!/^[\w.-]+$/.test(version))
+    return {
+      stop: `FACTORY_VERSION must be letters, digits, ".", "_" or "-", got ${JSON.stringify(version)}`,
+    };
+  const imageTag = `${tag}-${version}`;
+  if (imageTag.length > 128)
+    return {
+      stop: `image tag ${imageTag} is over Docker's 128-character limit`,
+    };
   return {
     repo,
     issue,
     tag,
+    imageTag,
     fresh,
     freshCommand: `npm run work -- ${repo} ${issue} --fresh`,
     signature: signature ?? DEFAULT_SIGNATURE,
