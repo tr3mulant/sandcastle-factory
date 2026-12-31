@@ -3,7 +3,7 @@
  * Bump it when a run on the previous State Version would not work beside a change to a shape
  * test/state-version.test.ts pins. A change to the pinned Sandcastle version always bumps it.
  */
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 
 /** The issue labels the factory reads and writes. */
 export const LABELS = {
@@ -17,3 +17,6 @@ export const lockPath = (tag: string) => `.repos/.locks/${tag}`;
 
 /** The branch a run works an issue on. */
 export const branchName = (issue: string) => `agent/issue-${issue}`;
+
+/** The Claim on an issue: a ref in the Target Repo that only one run can create (ADR 0003). */
+export const claimRef = (issue: string) => `refs/claims/issue-${issue}`;

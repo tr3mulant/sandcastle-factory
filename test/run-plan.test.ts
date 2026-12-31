@@ -256,6 +256,17 @@ test("claim gate fails an issue without ready-for-agent", () => {
   );
 });
 
+test("claim gate fails an issue labeled ready-for-human, even with ready-for-agent", () => {
+  assert.throws(
+    () =>
+      gate({
+        labels: [{ name: "ready-for-agent" }, { name: "ready-for-human" }],
+        assignees: [],
+      }),
+    /is labeled ready-for-human/,
+  );
+});
+
 test("claim gate fails an issue that is already assigned", () => {
   assert.throws(
     () =>
