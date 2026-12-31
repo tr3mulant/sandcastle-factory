@@ -1,0 +1,22 @@
+name: Probe flock (#132, throwaway)
+
+on:
+  push:
+    branches: [research/132-macos-flock-probe]
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+      - run: brew install flock
+        if: ${{ runner.os == 'macOS' }}
+      - run: sh probe/flock.sh
