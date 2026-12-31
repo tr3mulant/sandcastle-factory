@@ -26,7 +26,7 @@ factory/                  the root: an ordinary clone, and every run's working d
 
 ## The State Version rule
 
-- **What it covers:** the repo lock's path and the `<owner>__<repo>` naming, the claim comment's marker with its `jq` program and the label names, the Package List's path and format, the branch name `agent/issue-<n>`, the `.runs/` layout, the log path layout and suffix, and the pinned version of `@ai-hero/sandcastle`, which owns the worktrees in a clone.
+- **What it covers:** the repo lock's path and the `<owner>__<repo>` naming, the Claim's ref name `refs/claims/issue-<n>` and the label names, the Package List's path and format, the branch name `agent/issue-<n>`, the `.runs/` layout, the log path layout and suffix, and the pinned version of `@ai-hero/sandcastle`, which owns the worktrees in a clone.
 - **When it bumps:** a change to any of those that a run on the previous State Version would not handle correctly beside it.
 - **What guards it:** a snapshot test pins those shapes. A PR that changes one fails the test until the author updates the snapshot, and that is when the author decides whether the number bumps. A change to the Sandcastle version always bumps.
 - **At most two Factory Versions have live runs.** A sync that would need a third is refused. This keeps "the previous version" to exactly one.
