@@ -1462,6 +1462,25 @@ test("--events: a gate refusal is the version, the refused claim, then a failed 
   assert.equal(events[1].claimed, false);
 });
 
+test("--events: held comes once the run took the Claim, before a refusal of the second gate read, and never for a run that got a 422", async () => {
+  const types = async (s: ReturnType<typeof setup>) => {
+    s.deps.events = true;
+    await s.work();
+    return s.lines
+      .map((l) => JSON.parse(l).type)
+      .filter((type) => type !== "message" && type !== "lease");
+  };
+  const took = setup({ "composer.json": composerJson });
+  writeFileSync(
+    join(took.fake, "gate.2"),
+    JSON.stringify({ labels: [], assignees: [] }),
+  );
+  assert.deepEqual(await types(took), ["version", "held", "claim", "result"]);
+  const lost = setup({ "composer.json": composerJson });
+  mkdirSync(join(lost.fake, "refs/claims/issue-7"), { recursive: true });
+  assert.deepEqual(await types(lost), ["version", "claim", "result"]);
+});
+
 test("a gate refusal prints why, stops with claim refused, takes no Claim, and builds nothing", async () => {
   const r = await refused({
     labels: [{ name: "ready-for-agent" }],

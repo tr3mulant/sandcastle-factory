@@ -663,6 +663,8 @@ export async function work(
   }
   const refusal = takeClaim(head);
   if (refusal) refuse(refusal);
+  // Only now: a Frontend hands back a run that died only if it saw this, so one that never took the Claim can't cost another run its own.
+  emit({ type: "held", issue });
   try {
     gate();
   } catch (error) {

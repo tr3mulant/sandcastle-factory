@@ -9,6 +9,7 @@
     { "$ref": "#/$defs/message" },
     { "$ref": "#/$defs/build" },
     { "$ref": "#/$defs/buildFailed" },
+    { "$ref": "#/$defs/held" },
     { "$ref": "#/$defs/claimed" },
     { "$ref": "#/$defs/notClaimed" },
     { "$ref": "#/$defs/step" },
@@ -132,6 +133,20 @@
         }
       }
     },
+    "held": {
+      "description": "The factory took the Claim, before it edits the issue. If the stream ends without a `result` after this line and no `claim` with `claimed: false` followed it, the run may still hold the Claim: the Frontend does the Hand-back, `--clear-claim` last. Without this line the run never took the Claim, and the Frontend does neither.",
+      "type": "object",
+      "required": ["type", "ts", "issue"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "held" },
+        "ts": {
+          "description": "When the factory emitted the line.",
+          "$ref": "#/$defs/utc"
+        },
+        "issue": { "type": "string" }
+      }
+    },
     "claimed": {
       "description": "The factory took the Claim and made the claim edit. A `failed` result after it means the run still holds the Claim: the Frontend does the Hand-back, `--clear-claim` last.",
       "type": "object",
@@ -148,7 +163,7 @@
       }
     },
     "notClaimed": {
-      "description": "The Claim Gate refused the issue, another run holds the Claim, or `gh` failed. A `failed` result follows, and the Frontend does no Hand-back.",
+      "description": "The Claim Gate refused the issue, another run holds the Claim, or `gh` failed. After a `held` line, the run dropped the Claim it took. A `failed` result follows, and the Frontend does no Hand-back.",
       "type": "object",
       "required": ["type", "ts", "issue", "claimed", "reason"],
       "additionalProperties": false,

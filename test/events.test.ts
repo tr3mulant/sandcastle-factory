@@ -293,6 +293,7 @@ const samples = [
     log: "/l",
     hints: ["h"],
   },
+  { type: "held", issue: "7" },
   { type: "claim", issue: "7", claimed: true },
   { type: "claim", issue: "7", claimed: false, reason: "r" },
   { type: "step", name: "sandbox" },
