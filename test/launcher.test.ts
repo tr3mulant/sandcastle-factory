@@ -231,3 +231,31 @@ test("the Launcher fails with a hint when there is no version to run, instead of
     },
   );
 });
+
+test("the Launcher fails with the tool to install on a host without flock(1)", () => {
+  const root = makeRoot();
+  // Every tool launcher.sh calls before its lock, and no flock.
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  for (const tool of ["dirname", "uname", "readlink"]) {
+    const path = execFileSync("sh", ["-c", 'command -v "$1"', "sh", tool], {
+      encoding: "utf8",
+    }).trim();
+    symlinkSync(path, join(bin, tool));
+  }
+  const r = spawnSync("/bin/sh", ["launcher.sh"], {
+    cwd: root,
+    env: { PATH: bin },
+    encoding: "utf8",
+  });
+  assert.deepEqual(
+    { status: r.status, stderr: r.stderr },
+    {
+      status: 1,
+      stderr:
+        process.platform === "darwin"
+          ? "flock(1) not found: run brew install flock, the factory needs it for its locks\n"
+          : "flock(1) not found: install util-linux, the factory needs it for its locks\n",
+    },
+  );
+});
