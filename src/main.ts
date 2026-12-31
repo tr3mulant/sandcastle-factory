@@ -1,9 +1,10 @@
 import { createSandbox } from "@ai-hero/sandcastle";
 import { resolve } from "node:path";
+import { clearClaim } from "./claim.ts";
 import { emit, exitCode, jsonEvents, logTo } from "./events.ts";
 import { isStop } from "./stop.ts";
 import { parseClearClaim } from "./target.ts";
-import { clearClaim, resultOf, work } from "./work.ts";
+import { resultOf, work } from "./work.ts";
 
 const args = process.argv.slice(2);
 if (args.includes("--clear-claim")) {

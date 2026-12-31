@@ -22,6 +22,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Claim } from "./claim.ts";
 import { DEVCONTAINER_CLI, FACTORY_CONTEXT } from "./dockerfile.ts";
 import { registerRun } from "./drain.ts";
 import {
@@ -35,10 +36,11 @@ import {
   type ResultEvent,
   step,
 } from "./events.ts";
+import { gh, ghReason, newestPr } from "./github.ts";
 import { agentLog, buildLog, pruneLogs } from "./logs.ts";
 import { resetsAt, runFailure, type RunFailure } from "./run-failure.ts";
 import { installScript, mergePackageList, planRun } from "./run-plan.ts";
-import { branchName, claimRef, LABELS, lockPath } from "./state.ts";
+import { branchName, LABELS, lockPath } from "./state.ts";
 import { isStop, type Stop } from "./stop.ts";
 import { parseTarget } from "./target.ts";
 
@@ -132,86 +134,6 @@ function envLimit(
   };
 }
 
-/** Runs gh and returns its stdout; throws with gh's stderr in the message. */
-function gh(
-  env: Record<string, string | undefined>,
-  args: string[],
-  input?: string,
-) {
-  return execFileSync("gh", args, {
-    encoding: "utf8",
-    stdio: "pipe",
-    env,
-    input,
-    timeout: lease(LIMITS.gh),
-  });
-}
-
-/** gh's error for a person: its stderr, else the error's message. */
-function ghReason(error: unknown) {
-  const { stderr, message } = error as { stderr?: string; message: string };
-  return (stderr || message).trim();
-}
-
-/** The command that clears the Claim on `issue`, for a reason or a warning to name. */
-const clearCommand = (repo: string, issue: string) =>
-  `npm run work -- ${repo} ${issue} --clear-claim`;
-
-/**
- * Deletes the Claim on `issue`, with `env` carrying the Target Repo's GH_TOKEN. Returns GitHub's
- * reason when that fails; undefined once the Claim is gone, and when there was none.
- */
-export function clearClaim(
-  repo: string,
-  issue: string,
-  env: Record<string, string | undefined>,
-): string | undefined {
-  try {
-    gh(env, ["api", "-X", "DELETE", `repos/${repo}/git/${claimRef(issue)}`]);
-  } catch (error) {
-    const reason = ghReason(error);
-    // GitHub answers a missing ref with 422, as it does a second create: the message tells them apart.
-    if (!reason.includes("Reference does not exist")) return reason;
-  }
-}
-
-/** The newest PR from `branch` of the Target Repo itself; throws if gh fails. */
-function newestPr(
-  repo: string,
-  branch: string,
-  env: Record<string, string | undefined>,
-) {
-  const owner = repo.split("/")[0]!.toLowerCase();
-  // --head matches the branch name in forks too, so keep only PRs from the Target Repo itself.
-  // ponytail: looks at the newest 20 PRs for the name; enough unless forks reuse it heavily
-  const json = gh(env, [
-    "pr",
-    "list",
-    "--repo",
-    repo,
-    "--head",
-    branch,
-    "--state",
-    "all",
-    "--limit",
-    "20",
-    "--json",
-    "number,url,state,headRefOid,headRepositoryOwner",
-  ]);
-  // headRepositoryOwner is null when the PR's fork was deleted.
-  type Pr = {
-    number: number;
-    url: string;
-    state: "OPEN" | "CLOSED" | "MERGED";
-    headRefOid: string;
-    headRepositoryOwner: { login: string } | null;
-  };
-  // gh lists newest first.
-  return (JSON.parse(json) as Pr[]).find(
-    (p) => p.headRepositoryOwner?.login.toLowerCase() === owner,
-  );
-}
-
 /**
  * Deletes the clone's local agent/* branches whose newest PR is merged or closed, so they don't
  * pile up and a re-run branches fresh from origin/HEAD. Keeps open PRs, branches with no PR,
@@ -298,100 +220,6 @@ function keptWork(clone: string, branch: string, dirty: boolean) {
     ...(dirty ? ["uncommitted changes kept in Sandcastle's worktree"] : []),
   ].join(", ");
   return { count, kept, any: count !== 0 || dirty };
-}
-
-/**
- * After the run failed or stopped unfinished past the claim, while it still holds the Claim: hands
- * the issue back to the Claim Gate and comments why on it. Leaves the issue alone if its PR is open
- * or it is labeled ready-for-human (the agent marked itself blocked, or a human took it). Returns one
- * line for the dev; if a step fails, the line still names the failure and says what to finish by hand.
- */
-function handBack(
-  failure: RunFailure,
-  {
-    clone,
-    repo,
-    issue,
-    branch,
-    signature,
-    env,
-  }: {
-    clone: string;
-    repo: string;
-    issue: string;
-    branch: string;
-    signature: string;
-    env: Record<string, string | undefined>;
-  },
-) {
-  const resets = failure.kind === "usage-limit" ? failure.resets : undefined;
-  const heading = failure.agent
-    ? "Agent run failed"
-    : "Run failed after claiming";
-  const lead = resets
-    ? `usage limit hit, resets ${resets}.`
-    : `${heading.toLowerCase()}.`;
-  const rerun = `Rerun${resets ? " after reset" : ""}: npm run work -- ${repo} ${issue}`;
-
-  const { count, kept } = keptWork(clone, branch, failure.dirty);
-
-  let status: string;
-  let next: string;
-  try {
-    const pr = newestPr(repo, branch, env);
-    const { labels } = JSON.parse(
-      gh(env, ["issue", "view", issue, "--repo", repo, "--json", "labels"]),
-    ) as { labels: { name: string }[] };
-    if (pr?.state === "OPEN") {
-      // A finished run keeps agent:working while its PR is open; a rerun would duplicate it.
-      [status, next] = [
-        `left claimed (PR #${pr.number} is open)`,
-        `Review PR #${pr.number}.`,
-      ];
-    } else if (labels.some((l) => l.name === LABELS.human)) {
-      [status, next] = [
-        `left as is (labeled ${LABELS.human})`,
-        "It waits for a human.",
-      ];
-    } else {
-      gh(env, [
-        "issue",
-        "edit",
-        issue,
-        "--repo",
-        repo,
-        "--remove-assignee",
-        "@me",
-        "--remove-label",
-        LABELS.working,
-        "--add-label",
-        LABELS.ready,
-      ]);
-      [status, next] = ["handed back", rerun];
-    }
-  } catch (error) {
-    // Nor will the comment carry the reason: show it here.
-    return `${lead} Handing #${issue} back failed: ${(error as Error).message.trim()}\n${failure.reason}\nReset it by hand: unassign it, remove ${LABELS.working}, add ${LABELS.ready}. ${rerun}`;
-  }
-
-  try {
-    gh(
-      env,
-      ["issue", "comment", issue, "--repo", repo, "--body-file", "-"],
-      [
-        signature,
-        `## ${heading}`,
-        ...(failure.reason ? ["```text\n" + failure.reason + "\n```"] : []),
-        ...(resets ? [`Usage limit resets ${resets}.`] : []),
-        `#${issue} ${status}; ${kept}.${count ? " The next run continues from them." : ""}`,
-        next,
-      ].join("\n\n"),
-    );
-  } catch (error) {
-    // The comment would have carried the reason: show it here instead.
-    return `${lead} #${issue} ${status}, but commenting on it failed: ${(error as Error).message.trim()}\n${failure.reason}\n${next}`;
-  }
-  return `${lead} #${issue} ${status}; ${kept}. ${next}`;
 }
 
 function stopOn<T extends object>(result: T | Stop): T {
@@ -615,43 +443,15 @@ export async function work(
       `${devcontainer} is missing: run \`npm ci\` in the factory checkout`,
     );
 
-  // The Claim Gate and the Claim, on the host before anything slow, so the caller knows the claim
-  // before an image build or install can fail. The gate refuses unless a human approved the issue
-  // (ready-for-agent), it isn't waiting for one (ready-for-human) and nobody has claimed it (no
-  // assignee); any gh failure refuses too. Only the run that holds the Claim edits the issue, and
-  // the gate is read again once it's taken: a run that ended in between may have left it claimed.
+  // The Claim, on the host before anything slow, so the caller knows the claim before an image
+  // build or install can fail.
   // Typed, so the compiler knows the code after a call is unreachable.
   const refuse: (reason: string) => never = (reason) => {
     emit({ type: "claim", issue, claimed: false, reason });
     throw new StopError("claim refused");
   };
-  const gate = () =>
-    gh(ghEnv, [
-      "issue",
-      "view",
-      issue,
-      "--repo",
-      repo,
-      "--json",
-      "labels,assignees",
-      "--jq",
-      plan.run.claimGate,
-    ]);
   let head: string;
   try {
-    gate();
-    gh(ghEnv, [
-      "label",
-      "create",
-      LABELS.working,
-      "--repo",
-      repo,
-      "--color",
-      "FBCA04",
-      "--description",
-      "An agent is working on this issue",
-      "--force",
-    ]);
     // The default branch's head, just fetched: the Claim's ref points at it.
     head = execFileSync("git", ["-C", clone, "rev-parse", "origin/HEAD"], {
       encoding: "utf8",
@@ -661,35 +461,12 @@ export async function work(
   } catch (error) {
     refuse(ghReason(error));
   }
-  const refusal = takeClaim(head);
-  if (refusal) refuse(refusal);
-  // Only now: a Frontend hands back a run that died only if it saw this, so one that never took the Claim can't cost another run its own.
-  emit({ type: "held", issue });
-  try {
-    gate();
-  } catch (error) {
-    dropClaim();
-    refuse(ghReason(error));
-  }
-  let claimFailed: string | undefined;
-  try {
-    gh(ghEnv, [
-      "issue",
-      "edit",
-      issue,
-      "--repo",
-      repo,
-      "--add-assignee",
-      "@me",
-      "--add-label",
-      LABELS.working,
-      "--remove-label",
-      LABELS.ready,
-    ]);
-  } catch (error) {
-    // gh may have applied some or all of the edit: a failure past the claim, so the Hand-back undoes what landed.
-    claimFailed = ghReason(error);
-  }
+  const taken = Claim.take(
+    { repo, issue, signature: plan.target.signature, head },
+    ghEnv,
+  );
+  if ("refused" in taken) refuse(taken.refused);
+  const claim: Claim = taken;
   emit({ type: "claim", issue, claimed: true });
 
   // Set once the sandbox is closed: Sandcastle kept its worktree for uncommitted changes.
@@ -698,7 +475,7 @@ export async function work(
   let agentLogPath: string | undefined;
   // Past the claim, any failure hands the issue back, so it's never left claimed by a dead run.
   const result =
-    claimFailed === undefined
+    claim.partial === undefined
       ? await buildAndRun().catch((error: unknown) =>
           failedAfterClaim(
             runFailure(error, dirty),
@@ -710,11 +487,11 @@ export async function work(
       : failedAfterClaim({
           kind: "other",
           agent: false,
-          reason: `claiming #${issue} failed: ${claimFailed}`,
+          reason: `claiming #${issue} failed: ${claim.partial}`,
           dirty: false,
         });
   // Every Hand-back is inside the Claim: under --events the Frontend does a failed run's, and clears the Claim after it.
-  if (!deps.events || result.outcome !== "failed") dropClaim();
+  if (!deps.events || result.outcome !== "failed") claim.drop();
   return result;
 
   /**
@@ -734,67 +511,23 @@ export async function work(
       ...(failure.kind === "usage-limit" ? { resets: failure.resets } : {}),
       ...(at ? { resetsAt: at } : {}),
     };
+    const kept = keptWork(clone, branch, failure.dirty);
     if (!deps.events)
       return {
         type: "result",
         outcome: "failed",
-        reason: handBack(failure, {
-          clone,
-          repo,
-          issue,
-          branch,
-          signature: plan.target.signature,
-          env: ghEnv,
-        }),
+        reason: claim.handBack(failure, kept),
         ...log,
         ...usage,
       };
-    const { kept, any } = keptWork(clone, branch, failure.dirty);
     return {
       type: "result",
       outcome: "failed",
       reason: failure.reason,
       ...log,
       ...usage,
-      ...(any ? { kept } : {}),
+      ...(kept.any ? { kept: kept.kept } : {}),
     };
-  }
-
-  /**
-   * Takes the Claim: creates its ref at `head`. Returns why the run is refused when that fails, and
-   * deletes nothing: a ref carries no owner, so the delete could take another run's Claim.
-   */
-  function takeClaim(head: string): string | undefined {
-    try {
-      gh(ghEnv, [
-        "api",
-        "-X",
-        "POST",
-        `repos/${repo}/git/refs`,
-        "-f",
-        `ref=${claimRef(issue)}`,
-        "-f",
-        `sha=${head}`,
-      ]);
-    } catch (error) {
-      const reason = ghReason(error);
-      // GitHub answers a second create with 422 "Reference already exists"; a missing ref is a 422 too, so go by the message.
-      if (reason.includes("Reference already exists"))
-        return `another run holds the Claim on #${issue}. If that run is dead, clear it: ${clearCommand(repo, issue)}`;
-      // A create that timed out may have made the ref all the same.
-      return `can't take the Claim on #${issue}: ${reason}. If GitHub made it anyway and no run is working #${issue}, clear it: ${clearCommand(repo, issue)}`;
-    }
-  }
-
-  /** Drops the Claim, the last gh call of every outcome the factory finishes itself. A failure only warns: the outcome stands. */
-  function dropClaim() {
-    const failure = clearClaim(repo, issue, ghEnv);
-    if (failure)
-      emit({
-        type: "message",
-        level: "warning",
-        text: `can't drop the Claim on #${issue}: ${failure}. Once this run has ended, clear it: ${clearCommand(repo, issue)}`,
-      });
   }
 
   /** Builds the Sandbox Image, runs the agent and returns the run's result. */

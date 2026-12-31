@@ -229,55 +229,6 @@ test("stops on a Package List line that isn't an apt package name", () => {
   }
 });
 
-function gate(issueJson: object): string {
-  return execFileSync(
-    "jq",
-    ["-r", plan(["acme/widget-api", "7"]).run.claimGate],
-    { input: JSON.stringify(issueJson), stdio: "pipe" },
-  )
-    .toString()
-    .trim();
-}
-
-test("claim gate passes a ready-for-agent issue nobody is assigned to", () => {
-  assert.equal(
-    gate({
-      labels: [{ name: "bug" }, { name: "ready-for-agent" }],
-      assignees: [],
-    }),
-    "claiming #7",
-  );
-});
-
-test("claim gate fails an issue without ready-for-agent", () => {
-  assert.throws(
-    () => gate({ labels: [{ name: "bug" }], assignees: [] }),
-    /#7 is not labeled ready-for-agent/,
-  );
-});
-
-test("claim gate fails an issue labeled ready-for-human, even with ready-for-agent", () => {
-  assert.throws(
-    () =>
-      gate({
-        labels: [{ name: "ready-for-agent" }, { name: "ready-for-human" }],
-        assignees: [],
-      }),
-    /is labeled ready-for-human/,
-  );
-});
-
-test("claim gate fails an issue that is already assigned", () => {
-  assert.throws(
-    () =>
-      gate({
-        labels: [{ name: "ready-for-agent" }],
-        assignees: [{ login: "someone" }],
-      }),
-    /already assigned/,
-  );
-});
-
 test("Package List merge appends new names after the dev's lines, comments and order", () => {
   assert.deepEqual(
     mergePackageList(
