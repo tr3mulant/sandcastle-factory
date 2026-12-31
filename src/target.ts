@@ -59,21 +59,9 @@ export function parseTarget(
     extra.length > 0 ||
     new Set(names).size < names.length ||
     (signature !== undefined && !signature.trim());
-  // Both values end up in paths and shell commands, so allow only safe characters.
-  const [, owner, name] =
-    repo.match(/^([A-Za-z0-9][A-Za-z0-9-]*)\/([\w.-]+)$/) ?? [];
-  if (
-    !owner ||
-    !name ||
-    /^\.+$/.test(name) ||
-    !/^\d+$/.test(issue) ||
-    badOption
-  ) {
-    return usage;
-  }
-  // GitHub owners can't contain "_", so the first "__" always marks the boundary.
-  const joined = `${owner}__${name}`;
-  const tokenVar = `GH_TOKEN_${joined.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
+  const checked = checkIssue(repo, issue);
+  if (!checked || badOption) return usage;
+  const { owner, name, joined, tokenVar } = checked;
   const ghToken = env[tokenVar] || env.GH_TOKEN;
   const claudeToken = env.CLAUDE_CODE_OAUTH_TOKEN;
   if (!ghToken || !claudeToken)
@@ -105,4 +93,49 @@ export function parseTarget(
     claudeToken,
     clonePath: `.repos/${owner}/${name}`,
   };
+}
+
+/**
+ * `repo` split into its owner and name, with the name of its own GitHub token's variable; undefined
+ * when `repo` or `issue` has an unsafe character: both end up in paths, URLs and shell commands.
+ */
+function checkIssue(repo: string, issue: string) {
+  const [, owner, name] =
+    repo.match(/^([A-Za-z0-9][A-Za-z0-9-]*)\/([\w.-]+)$/) ?? [];
+  if (!owner || !name || /^\.+$/.test(name) || !/^\d+$/.test(issue)) return;
+  // GitHub owners can't contain "_", so the first "__" always marks the boundary.
+  const joined = `${owner}__${name}`;
+  return {
+    owner,
+    name,
+    joined,
+    tokenVar: `GH_TOKEN_${joined.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`,
+  };
+}
+
+/** The Target Repo, the issue and the repo's GitHub token for `--clear-claim`, which needs nothing else from the environment. */
+export function parseClearClaim(
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+): { repo: string; issue: string; ghToken: string } | Stop {
+  const usage = {
+    stop: "usage: npm run work -- <owner>/<repo> <issue-number> --clear-claim",
+  };
+  let parsed;
+  try {
+    // strict: any other option throws.
+    parsed = parseArgs({
+      args: [...args],
+      allowPositionals: true,
+      options: { "clear-claim": { type: "boolean" } },
+    });
+  } catch {
+    return usage;
+  }
+  const [repo = "", issue = "", ...extra] = parsed.positionals;
+  const checked = checkIssue(repo, issue);
+  if (!checked || extra.length) return usage;
+  const ghToken = env[checked.tokenVar] || env.GH_TOKEN;
+  if (!ghToken) return { stop: `.env needs ${checked.tokenVar} (or GH_TOKEN)` };
+  return { repo, issue, ghToken };
 }

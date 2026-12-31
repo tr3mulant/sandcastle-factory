@@ -1,7 +1,7 @@
 // work() against real git and fake docker, devcontainer and Sandcastle sandbox: no daemon, network or tokens.
 import { mock, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   appendFileSync,
@@ -2454,6 +2454,58 @@ test("--events: a start while a sync holds the Drain is a retryable failed resul
   );
   assert.ok(!existsSync(join(s.fake, "gh-calls")));
   assert.doesNotMatch(s.faked("trace"), /^call /m);
+});
+
+/** `--clear-claim` on #7 as the Launcher starts it: main in the factory root, with only the Target Repo's token and `env`. */
+const clearClaimOn = (
+  s: ReturnType<typeof setup>,
+  env: Record<string, string> = {},
+) =>
+  spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL("../src/main.ts", import.meta.url)),
+      "acme/widget-api",
+      "7",
+      "--clear-claim",
+    ],
+    {
+      encoding: "utf8",
+      cwd: s.root,
+      env: { PATH: s.env.PATH, FAKE_DIR: s.fake, GH_TOKEN: "g", ...env },
+    },
+  );
+
+test("--clear-claim deletes the Claim with one gh call and nothing else, and runs while a sync holds the Drain", async (t) => {
+  const s = setup({ "composer.json": composerJson });
+  mkdirSync(join(s.fake, "refs/claims/issue-7"), { recursive: true });
+  mkdirSync(join(s.root, ".drain"));
+  writeFileSync(join(s.root, ".drain/drain.lock"), "1\n");
+  await hold(t, join(s.root, ".drain/drain.lock"), "-x");
+  const run = clearClaimOn(s);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout + run.stderr, "");
+  assert.equal(s.held(), false);
+  // No clone, gate, edit or comment: the trace has every gh and git call.
+  assert.deepEqual(s.faked("trace").trim().split("\n"), [`call gh ${DROP}`]);
+  assert.ok(!existsSync(join(s.root, ".repos")));
+});
+
+test("--clear-claim exits 0 when there is no Claim, and 1 with the reason on stderr when it can't delete it", () => {
+  const s = setup({ "composer.json": composerJson });
+  const missing = clearClaimOn(s);
+  assert.equal(missing.status, 0, missing.stderr);
+  assert.equal(missing.stdout + missing.stderr, "");
+  const failed = clearClaimOn(s, { FAKE_GH_FAIL: "1" });
+  assert.equal(failed.status, 1);
+  assert.equal(failed.stdout, "");
+  assert.equal(failed.stderr, "fake gh failed\n");
+  const noToken = clearClaimOn(s, { GH_TOKEN: "" });
+  assert.equal(noToken.status, 1);
+  assert.match(
+    noToken.stderr,
+    /needs GH_TOKEN_ACME__WIDGET_API \(or GH_TOKEN\)\n$/,
+  );
 });
 
 test("a run that can't get the repo lock within FACTORY_CLONE_TIMEOUT stops before it clones or fetches", async () => {
