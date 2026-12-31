@@ -141,7 +141,7 @@ test("main with --events prints only JSON lines on stdout, version and a lease f
   const events = assertProtocol(run.stdout.trimEnd().split("\n"));
   assert.equal(events.length, 3, run.stdout);
   const [version, , result] = events;
-  assert.equal(version.protocol, 1);
+  assert.equal(version.protocol, 2);
   assert.equal(result.outcome, "failed");
   assert.match(result.reason, /^usage:/);
   assert.equal(run.status, 1);
@@ -214,7 +214,7 @@ test("in --events mode anything else written to stdout goes to stderr", () => {
   assert.equal(run.stderr, "Started\n");
   assert.match(
     run.stdout,
-    /^\{"type":"version","ts":"[^"]+","protocol":1\}\n\{"type":"lease","ts":"[^"]+","within":90\}\n\{"type":"text","ts":"[^"]+","text":"hi"\}\n$/,
+    /^\{"type":"version","ts":"[^"]+","protocol":2\}\n\{"type":"lease","ts":"[^"]+","within":90\}\n\{"type":"text","ts":"[^"]+","text":"hi"\}\n$/,
   );
 });
 
@@ -344,11 +344,11 @@ test("an event missing a required field, with an unknown field, an unknown outco
   const ts = "2026-12-06T07:00:00.000Z";
   for (const bad of [
     { type: "toolCall", ts, name: "Bash" },
-    { type: "version", protocol: 1 },
+    { type: "version", protocol: 2 },
     { type: "lease", ts, within: 0 },
     { type: "text", ts, text: "t", extra: 1 },
     { type: "result", ts, outcome: "canceled", reason: "r" },
-    { type: "version", ts, protocol: 2 },
+    { type: "version", ts, protocol: 1 },
     { type: "result", ts, outcome: "failed", reason: "r", resetsAt: "7am" },
     { type: "result", ts, outcome: "failed", reason: "r", retryable: false },
   ])

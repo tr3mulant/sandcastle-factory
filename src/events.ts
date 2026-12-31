@@ -5,7 +5,7 @@ import { factoryLog } from "./logs.ts";
 import { LABELS } from "./state.ts";
 
 /** The Frontend Protocol major the --events stream speaks: its first line, and the schema in docs/frontend-protocol.schema.json. */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 /**
  * One thing a run reports, as plain JSON-serializable data. `render` turns it into a console line,

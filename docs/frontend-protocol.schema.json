@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tr3mulant/sandcastle-factory/blob/main/docs/frontend-protocol.schema.json",
-  "title": "Frontend Protocol v1",
+  "title": "Frontend Protocol v2",
   "description": "One stdout line of a run under `--events`. The first line is `version`, the last is `result`. See frontend-protocol.md.",
   "oneOf": [
     { "$ref": "#/$defs/version" },
@@ -46,7 +46,7 @@
           "description": "When the factory emitted the line.",
           "$ref": "#/$defs/utc"
         },
-        "protocol": { "const": 1 }
+        "protocol": { "const": 2 }
       }
     },
     "lease": {
@@ -133,7 +133,7 @@
       }
     },
     "claimed": {
-      "description": "The Claim Gate let the issue through and the factory claimed it.",
+      "description": "The factory took the Claim and made the claim edit. A `failed` result after it means the run still holds the Claim: the Frontend does the Hand-back, `--clear-claim` last.",
       "type": "object",
       "required": ["type", "ts", "issue", "claimed"],
       "additionalProperties": false,
@@ -148,7 +148,7 @@
       }
     },
     "notClaimed": {
-      "description": "The Claim Gate refused the issue, or `gh` failed. A `failed` result follows.",
+      "description": "The Claim Gate refused the issue, another run holds the Claim, or `gh` failed. A `failed` result follows, and the Frontend does no Hand-back.",
       "type": "object",
       "required": ["type", "ts", "issue", "claimed", "reason"],
       "additionalProperties": false,
@@ -260,7 +260,7 @@
       }
     },
     "failed": {
-      "description": "Last line: the run failed. Exit code 75 when `resets` is set, else 1. Past the claim, the Frontend does the Hand-back.",
+      "description": "Last line: the run failed. Exit code 75 when `resets` is set, else 1. Past the claim the run still holds the Claim: the Frontend does the Hand-back, `--clear-claim` last.",
       "type": "object",
       "required": ["type", "ts", "outcome", "reason"],
       "additionalProperties": false,
