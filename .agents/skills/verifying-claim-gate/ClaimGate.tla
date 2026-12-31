@@ -233,14 +233,15 @@ Verify(r) ==
         /\ UNCHANGED claimed
   /\ UNCHANGED <<labels, assignees, prOpen, snap, todo, failed, partial, hbPr, claims>>
 
-\* The second claim edit is done: emit claimed:true. If it failed, it is a partial claim.
+\* The second claim edit is done: emit claimed:true. If it threw (a call failed, or
+\* gh timed out after all of them landed), it is a partial claim.
 RepairDone(r) ==
   /\ pc[r] = "repair edit" /\ todo[r] = {}
   /\ \/ /\ ~failed[r]
         /\ claimed' = [claimed EXCEPT ![r] = TRUE]
         /\ pc' = [pc EXCEPT ![r] = "agent"]
         /\ UNCHANGED partial
-     \/ /\ failed[r]
+     \/ /\ failed[r] \/ ClaimCanFail
         /\ claimed' = [claimed EXCEPT ![r] = TRUE]
         /\ partial' = [partial EXCEPT ![r] = TRUE]
         /\ pc' = [pc EXCEPT ![r] = "finish read"]
