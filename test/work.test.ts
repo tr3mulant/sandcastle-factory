@@ -43,6 +43,7 @@ import {
 import { DEVCONTAINER_CLI } from "../src/dockerfile.ts";
 import { DEFAULT_SIGNATURE } from "../src/target.ts";
 import { sandcastleError } from "./sandcastle-error.ts";
+import { CLAIM_EDIT, CLEAR, DROP, FAKE_GH, HAND_BACK } from "./fake-gh.ts";
 import { assertProtocol } from "./protocol.ts";
 
 // Records each call's arguments, stdin, build context and --config check under $FAKE_DIR, and the call in $FAKE_DIR/trace.
@@ -62,56 +63,6 @@ if [ "$n" = "\${FAKE_FAIL_TOOL:-docker}" ] && [ "$i" -le "\${FAKE_FAIL:-0}" ]; t
 exit 0
 `;
 
-/**
- * Records each call in $FAKE_DIR/gh-calls. Prints the PRs in $FAKE_DIR/prs/<--head branch> (default none);
- * the issue as the Claim Gate's nth read sees it from $FAKE_DIR/gate.<n>, else $FAKE_DIR/gate (default ready-for-agent,
- * unassigned), through its --jq; the issue's labels from $FAKE_DIR/issue (default agent:working) otherwise. Saves a comment
- * to $FAKE_DIR/comment. A ref is a folder under $FAKE_DIR/refs/: creating one that exists, or deleting one that doesn't,
- * fails with GitHub's 422. FAKE_GH_FAIL=1 fails every call like no network; a call that starts with FAKE_GH_FAIL_CMD (or
- * $FAKE_DIR/fail-cmd), e.g. "issue edit", fails; one that starts with $FAKE_DIR/fail-once fails once.
- * FAKE_GH_RENDEZVOUS=<dir> holds each ref create's answer until two runs have made theirs, so both passed the Claim Gate
- * before either claims, and neither drops its Claim before the other's create; it fails the create after 10 s alone.
- */
-const FAKE_GH = `#!/bin/sh
-printf '%s\\n' "$*" >> "$FAKE_DIR/gh-calls"
-printf 'call gh %s\\n' "$*" >> "$FAKE_DIR/trace"
-fail() { echo "\${1:-fake gh failed}" >&2; exit 1; }
-once=$(cat "$FAKE_DIR/fail-once" 2>/dev/null)
-if [ -n "$once" ]; then case "$*" in "$once"*) rm "$FAKE_DIR/fail-once"; fail;; esac; fi
-if [ -n "\${FAKE_GH_FAIL:-}" ]; then fail; fi
-cmd=\${FAKE_GH_FAIL_CMD:-$(cat "$FAKE_DIR/fail-cmd" 2>/dev/null)}
-if [ -n "$cmd" ]; then case "$*" in "$cmd"*) fail;; esac; fi
-prev=; jq=; for a; do if [ "$prev" = --jq ]; then jq=$a; fi; prev=$a; done
-case "$1 $2" in
-  "issue view")
-    if [ -n "$jq" ]; then
-      n=$(( $(cat "$FAKE_DIR/gate.count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_DIR/gate.count"
-      g=$FAKE_DIR/gate.$n; [ -f "$g" ] || g=$FAKE_DIR/gate
-      { cat "$g" 2>/dev/null || echo '{"labels":[{"name":"ready-for-agent"}],"assignees":[]}'; } | jq -r "$jq"; exit
-    fi
-    cat "$FAKE_DIR/issue" 2>/dev/null || echo '{"labels":[{"name":"agent:working"}],"assignees":[{"login":"me"}]}'; exit 0;;
-  "issue comment") cat > "$FAKE_DIR/comment"; exit 0;;
-  "api -X")
-    if [ "$3" = POST ]; then
-      for a; do case "$a" in ref=*) ref=\${a#ref=};; esac; done
-      mkdir -p "$FAKE_DIR/$(dirname "$ref")"
-      mkdir "$FAKE_DIR/$ref" 2>/dev/null; made=$?
-      if [ -n "\${FAKE_GH_RENDEZVOUS:-}" ]; then
-        touch "$FAKE_GH_RENDEZVOUS/$$"; i=0
-        while [ "$(ls "$FAKE_GH_RENDEZVOUS" | wc -l)" -lt 2 ]; do
-          i=$((i + 1)); if [ "$i" -gt 200 ]; then fail "fake gh: no other run taking the Claim"; fi; sleep 0.05
-        done
-      fi
-      [ "$made" = 0 ] || fail "gh: Reference already exists (HTTP 422)"
-    else
-      rmdir "$FAKE_DIR/\${4#*/git/}" 2>/dev/null || fail "gh: Reference does not exist (HTTP 422)"
-    fi; exit 0;;
-  "issue edit"|"label create") exit 0;;
-esac
-prev=; for a; do if [ "$prev" = --head ]; then head=$a; fi; prev=$a; done
-cat "$FAKE_DIR/prs/$head" 2>/dev/null || echo "[]"
-`;
-
 /** Records the call in `trace`, then runs the real `command`. Some local calls don't pass the run's env, so `trace` is fixed here. */
 const passThrough = (command: string, trace: string) => `#!/bin/sh
 printf 'call %s\\n' "$(basename "$0") $*" >> '${trace}'
@@ -120,12 +71,6 @@ exec '${execFileSync("sh", ["-c", `command -v ${command}`], { encoding: "utf8" }
 
 /** Where the agent sees its run dir. */
 const RUN_MOUNT = "/home/agent/.factory-run";
-
-/** The command a refused run names for clearing the Claim on #7 that a dead run left. */
-const CLEAR = "npm run work -- acme/widget-api 7 --clear-claim";
-
-/** The gh call that drops the Claim on #7. */
-const DROP = "api -X DELETE repos/acme/widget-api/git/refs/claims/issue-7";
 
 // What Sandcastle's sandbox.run() returns, as far as work() reads it.
 const RETURNED = {
@@ -1329,54 +1274,6 @@ test("the hand-back comment starts with --signature when one is given", async ()
   assert.ok(r.comment!.startsWith(`${md}\n\n## Agent run failed\n`), r.comment);
 });
 
-test("any other agent failure stops with its reason and the same hand-back, and no commits says so", async () => {
-  const r = await runFailed({
-    message: "claude-code exited with code 1:\nAPI Error: 500",
-  });
-  assert.equal(
-    r.stop,
-    "agent run failed. #7 handed back; no unpushed commits on agent/issue-7. Rerun: npm run work -- acme/widget-api 7",
-  );
-  assert.match(r.comment!, /API Error: 500/);
-  assert.match(
-    r.comment!,
-    /^#7 handed back; no unpushed commits on agent\/issue-7\.$/m,
-  );
-  assert.doesNotMatch(r.comment!, /Usage limit/);
-});
-
-test("a direct run that fails on an issue labeled ready-for-human keeps its labels and assignee, still gets the comment, and drops the Claim", async () => {
-  const r = await runFailed({
-    tag: "AgentIdleTimeoutError",
-    message: "idle",
-    issue: {
-      labels: [{ name: "ready-for-agent" }, { name: "ready-for-human" }],
-    },
-  });
-  assert.deepEqual(
-    r.ghCalls.filter((c) => c.startsWith("issue edit")),
-    [],
-  );
-  assert.equal(r.ghCalls.at(-1), DROP);
-  assert.equal(r.held, false);
-  assert.match(r.stop, /#7 left as is \(labeled ready-for-human\)/);
-  assert.match(r.comment!, /^## Agent run failed$/m);
-  // The Claim Gate refuses it, so no rerun advice.
-  assert.doesNotMatch(r.stop + r.comment!, /Rerun/);
-});
-
-test("a failed hand-back still shows the agent's failure and says to reset the issue by hand", async () => {
-  const r = await runFailed({ ghFail: "issue edit" });
-  assert.match(
-    r.stop,
-    /^usage limit hit, resets 7am \(UTC\)\. Handing #7 back failed: .*fake gh failed/s,
-  );
-  assert.match(
-    r.stop,
-    /Reset it by hand: unassign it, remove agent:working, add ready-for-agent\. Rerun after reset: npm run work -- acme\/widget-api 7$/,
-  );
-});
-
 test("a usage limit stops with exit code 75 and the reset's timestamp", async () => {
   const r = await runFailed();
   assert.equal(r.exitCode, 75);
@@ -1503,81 +1400,6 @@ test("a gate refusal prints why, stops with claim refused, takes no Claim, and b
   assert.equal(r.ran, false);
 });
 
-test("an issue labeled ready-for-agent and ready-for-human is refused at the Claim Gate", async () => {
-  const r = await refused({
-    labels: [{ name: "ready-for-agent" }, { name: "ready-for-human" }],
-    assignees: [],
-  });
-  assert.equal(r.stop, "claim refused");
-  assert.ok(
-    !r.ghCalls.some((c) => c.startsWith("issue edit") || c.startsWith("api")),
-    r.ghCalls.join("\n"),
-  );
-  assert.equal(r.built, false);
-});
-
-test("a gh failure in the Claim Gate is a refusal with gh's error, before the Claim is taken", async () => {
-  for (const cmd of ["issue view", "label create"]) {
-    const s = setup({ "composer.json": composerJson });
-    writeFileSync(join(s.fake, "fail-cmd"), cmd);
-    const r = await refused(undefined, s);
-    assert.equal(r.stop, "claim refused", cmd);
-    assert.ok(
-      r.out.log.includes("#7 not claimed: fake gh failed"),
-      `${cmd}: ${r.out.log.join("\n")}`,
-    );
-    assert.ok(!r.ghCalls.some((c) => c.startsWith("api")), cmd);
-    assert.equal(r.built, false, cmd);
-  }
-});
-
-test("a Claim create that fails with something other than a 422 refuses the run with GitHub's reason and deletes nothing", async () => {
-  const s = setup({ "composer.json": composerJson });
-  writeFileSync(join(s.fake, "fail-cmd"), "api -X POST");
-  const r = await refused(undefined, s);
-  assert.equal(r.stop, "claim refused");
-  assert.ok(
-    r.out.log.includes(
-      `#7 not claimed: can't take the Claim on #7: fake gh failed. If GitHub made it anyway and no run is working #7, clear it: ${CLEAR}`,
-    ),
-    r.out.log.join("\n"),
-  );
-  assert.ok(
-    !r.ghCalls.some(
-      (c) => c.startsWith("api -X DELETE") || c.startsWith("issue edit"),
-    ),
-    r.ghCalls.join("\n"),
-  );
-  assert.equal(r.built, false);
-});
-
-test("a second Claim Gate read that refuses drops the Claim and makes no edit", async () => {
-  const s = setup({ "composer.json": composerJson });
-  // A run that ended between this run's two reads left the issue claimed.
-  writeFileSync(
-    join(s.fake, "gate.2"),
-    JSON.stringify({
-      labels: [{ name: "agent:working" }],
-      assignees: [{ login: "me" }],
-    }),
-  );
-  const r = await refused(undefined, s);
-  assert.equal(r.stop, "claim refused");
-  assert.ok(
-    r.out.log.some((l) => /^#7 not claimed: .*already assigned/.test(l)),
-    r.out.log.join("\n"),
-  );
-  assert.deepEqual(
-    r.ghCalls
-      .filter((c) => c.startsWith("api") || c.startsWith("issue edit"))
-      .map((c) => c.split(" -f ")[0]),
-    ["api -X POST repos/acme/widget-api/git/refs", DROP],
-  );
-  assert.equal(r.ghCalls.at(-1), DROP);
-  assert.equal(s.held(), false);
-  assert.equal(r.built, false);
-});
-
 test("--events: a claim edit that fails is a claim, then a failed result, with the Claim still held for the Frontend's Hand-back", async () => {
   const s = setup({ "composer.json": composerJson });
   s.deps.events = true;
@@ -1623,43 +1445,6 @@ test("without --events, a claim edit that fails is handed back, then the Claim i
   assert.equal(s.runs.length, 0);
 });
 
-const CLAIM_EDIT =
-  "issue edit 7 --repo acme/widget-api --add-assignee @me --add-label agent:working --remove-label ready-for-agent";
-
-const HAND_BACK =
-  "issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent";
-
-test("of two runs on one issue, the second gets a 422 while the first holds the Claim, never edits or comments, and names --clear-claim", async () => {
-  // Two factories on one GitHub: the second starts while the first's agent runs, and its Claim Gate still lets it through.
-  const a = setup({ "composer.json": composerJson });
-  const b = setup({ "composer.json": composerJson });
-  mkdirSync(join(a.fake, "refs"));
-  symlinkSync(join(a.fake, "refs"), join(b.fake, "refs"));
-  let second: Awaited<ReturnType<typeof refused>> | undefined;
-  a.box.run = async () => {
-    second = await refused(undefined, b);
-    return RETURNED;
-  };
-  const first = await logged(() => a.work());
-  assert.ok(first.log.includes("claimed #7"), first.log.join("\n"));
-  assert.equal(a.runs.length, 1);
-  assert.equal(second!.stop, "claim refused");
-  assert.ok(
-    second!.out.log.includes(
-      `#7 not claimed: another run holds the Claim on #7. If that run is dead, clear it: ${CLEAR}`,
-    ),
-    second!.out.log.join("\n"),
-  );
-  assert.deepEqual(
-    second!.ghCalls.filter((c) =>
-      /^(issue (edit|comment)|api -X DELETE)/.test(c),
-    ),
-    [],
-  );
-  assert.equal(second!.built, false);
-  assert.equal(second!.ran, false);
-});
-
 test("a Claim that can't be dropped only warns, names --clear-claim, and the run keeps its outcome", async () => {
   const s = setup({ "composer.json": composerJson });
   openPr(s, "agent/issue-7");
@@ -1688,43 +1473,6 @@ test("a sandbox that never starts after the claim hands the issue back", async (
     /^run failed after claiming\. #7 handed back;/,
   );
   assert.match(s.faked("comment"), /docker daemon not running/);
-});
-
-test("a failed comment after a hand-back says the hand-back worked", async () => {
-  const r = await runFailed({ ghFail: "issue comment" });
-  assert.match(
-    r.stop,
-    /^usage limit hit, resets 7am \(UTC\)\. #7 handed back, but commenting on it failed: .*fake gh failed/s,
-  );
-  assert.doesNotMatch(r.stop, /Reset it by hand/);
-  assert.match(r.stop, /You've hit your 5-hour limit/);
-});
-
-test("a failed comment on an issue that wasn't handed back doesn't claim it was", async () => {
-  const r = await runFailed({
-    issue: { labels: [{ name: "ready-for-human" }] },
-    ghFail: "issue comment",
-  });
-  assert.match(
-    r.stop,
-    /#7 left as is \(labeled ready-for-human\), but commenting on it failed/,
-  );
-});
-
-test("an issue whose PR is open stays claimed, and the comment names the PR", async () => {
-  // The agent pushed and opened the PR, then exited non-zero.
-  const r = await runFailed({ prs: [{ number: 12, state: "OPEN" }] });
-  assert.deepEqual(
-    r.ghCalls.filter((c) => c.startsWith("issue edit")),
-    [],
-  );
-  assert.match(r.stop, /#7 left claimed \(PR #12 is open\).* Review PR #12\.$/);
-  assert.match(r.comment!, /^Review PR #12\.$/m);
-});
-
-test("a closed PR from an earlier run doesn't stop the hand-back", async () => {
-  const r = await runFailed({ prs: [{ number: 12, state: "CLOSED" }] });
-  assert.match(r.stop, /#7 handed back/);
 });
 
 test("a failed commit count doesn't stop the hand-back", async () => {
@@ -1777,24 +1525,6 @@ test("a failed gh auth setup-git after the claim hands the issue back", async ()
   });
   assert.match(r.stop, /^run failed after claiming\. #7 handed back;/);
   assert.match(r.comment!, /gh auth setup-git/);
-});
-
-test("a non-agent failure after the agent opened its PR leaves the issue claimed and names the PR", async () => {
-  // A teardown sync error, say, after the PR went up.
-  const r = await runFailed({
-    tag: "SyncError",
-    message: "sync failed",
-    prs: [{ number: 12, state: "OPEN" }],
-  });
-  assert.deepEqual(
-    r.ghCalls.filter((c) => c.startsWith("issue edit")),
-    [],
-  );
-  assert.match(
-    r.stop,
-    /^run failed after claiming\. #7 left claimed \(PR #12 is open\).* Review PR #12\.$/,
-  );
-  assert.match(r.comment!, /^Review PR #12\.$/m);
 });
 
 test("a run prints its build, claim, Steps and install, then relays the agent's tool calls and prose (minus the completion signal) but not raw lines", async () => {
