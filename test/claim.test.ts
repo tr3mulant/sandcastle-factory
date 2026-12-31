@@ -304,6 +304,70 @@ test("any other agent failure hands back with its reason, and no commits says so
   assert.doesNotMatch(g.comment()!, /Usage limit/);
 });
 
+test("a usage limit hands back, and the comment says when it resets and that the next run continues from the kept commits", () => {
+  const g = github();
+  const claim = claimed(g);
+  let line = "";
+  const calls = g.callsOf(
+    () =>
+      (line = claim.handBack(usageLimit, {
+        count: 1,
+        kept: "1 unpushed commit on agent/issue-7",
+      })),
+  );
+  assert.equal(
+    line,
+    "usage limit hit, resets 7am (UTC). #7 handed back; 1 unpushed commit on agent/issue-7. Rerun after reset: npm run work -- acme/widget-api 7",
+  );
+  // Unassigned and ready-for-agent without agent:working is exactly what the Claim Gate lets through.
+  assert.deepEqual(
+    calls.filter((c) => c.startsWith("issue edit")),
+    [HAND_BACK],
+  );
+  assert.match(g.comment()!, /You've hit your 5-hour limit/);
+  assert.match(g.comment()!, /^Usage limit resets 7am \(UTC\)\.$/m);
+  assert.match(
+    g.comment()!,
+    /^#7 handed back; 1 unpushed commit on agent\/issue-7\. The next run continues from them\.$/m,
+  );
+  assert.match(g.comment()!, /npm run work -- acme\/widget-api 7/);
+});
+
+test("a failure that wasn't the agent's hands back without calling it an agent failure", () => {
+  const g = github();
+  const line = claimed(g).handBack(
+    {
+      kind: "other",
+      agent: false,
+      reason: "Hook timed out after 600000ms",
+      dirty: false,
+    },
+    nothingKept,
+  );
+  assert.equal(
+    line,
+    "run failed after claiming. #7 handed back; no unpushed commits on agent/issue-7. Rerun: npm run work -- acme/widget-api 7",
+  );
+  assert.match(g.comment()!, /^## Run failed after claiming$/m);
+  assert.match(g.comment()!, /Hook timed out after 600000ms/);
+  assert.doesNotMatch(line + g.comment()!, /[Aa]gent run failed/);
+});
+
+test("an issue that lost agent:working is still handed back", () => {
+  const g = github();
+  const claim = claimed(g);
+  g.set("issue", { labels: [] });
+  let line = "";
+  const calls = g.callsOf(
+    () => (line = claim.handBack(usageLimit, nothingKept)),
+  );
+  assert.deepEqual(
+    calls.filter((c) => c.startsWith("issue edit")),
+    [HAND_BACK],
+  );
+  assert.match(line, /#7 handed back/);
+});
+
 test("a Hand-back on an issue labeled ready-for-human keeps its labels and assignee, still comments, and the Claim drops after it", () => {
   const g = github();
   const claim = claimed(g);

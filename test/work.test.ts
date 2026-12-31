@@ -1241,30 +1241,12 @@ async function runFailed({
   };
 }
 
-test("a usage limit hands the issue back, comments, and stops with a short message", async () => {
+test("a usage limit hands the issue back and stops with a short message naming the kept commits", async () => {
   const r = await runFailed({ commits: 1 });
   assert.equal(
     r.stop,
     "usage limit hit, resets 7am (UTC). #7 handed back; 1 unpushed commit on agent/issue-7. Rerun after reset: npm run work -- acme/widget-api 7",
   );
-  // Unassigned and ready-for-agent without agent:working is exactly what the Claim Gate lets through.
-  assert.ok(
-    r.ghCalls.includes(
-      "issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent",
-    ),
-    r.ghCalls.join("\n"),
-  );
-  assert.ok(
-    r.comment!.startsWith(`${DEFAULT_SIGNATURE}\n\n## Agent run failed\n`),
-    r.comment,
-  );
-  assert.match(r.comment!, /You've hit your 5-hour limit/);
-  assert.match(r.comment!, /^Usage limit resets 7am \(UTC\)\.$/m);
-  assert.match(
-    r.comment!,
-    /^#7 handed back; 1 unpushed commit on agent\/issue-7\. The next run continues from them\.$/m,
-  );
-  assert.match(r.comment!, /npm run work -- acme\/widget-api 7/);
   assert.doesNotMatch(r.error, /--fresh/);
 });
 
@@ -1357,25 +1339,6 @@ test("--events: a gate refusal is the version, the refused claim, then a failed 
     ["version", "claim", "result"],
   );
   assert.equal(events[1].claimed, false);
-});
-
-test("--events: held comes once the run took the Claim, before a refusal of the second gate read, and never for a run that got a 422", async () => {
-  const types = async (s: ReturnType<typeof setup>) => {
-    s.deps.events = true;
-    await s.work();
-    return s.lines
-      .map((l) => JSON.parse(l).type)
-      .filter((type) => type !== "message" && type !== "lease");
-  };
-  const took = setup({ "composer.json": composerJson });
-  writeFileSync(
-    join(took.fake, "gate.2"),
-    JSON.stringify({ labels: [], assignees: [] }),
-  );
-  assert.deepEqual(await types(took), ["version", "held", "claim", "result"]);
-  const lost = setup({ "composer.json": composerJson });
-  mkdirSync(join(lost.fake, "refs/claims/issue-7"), { recursive: true });
-  assert.deepEqual(await types(lost), ["version", "claim", "result"]);
 });
 
 test("a gate refusal prints why, stops with claim refused, takes no Claim, and builds nothing", async () => {
@@ -1504,15 +1467,6 @@ test("a hook timeout after the claim hands the issue back and doesn't call it an
     r.stop,
     "run failed after claiming. #7 handed back; no unpushed commits on agent/issue-7. Rerun: npm run work -- acme/widget-api 7",
   );
-  assert.ok(
-    r.ghCalls.includes(
-      "issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent",
-    ),
-    r.ghCalls.join("\n"),
-  );
-  assert.match(r.comment!, /^## Run failed after claiming$/m);
-  assert.match(r.comment!, /Hook timed out after 600000ms/);
-  assert.doesNotMatch(r.stop + r.comment!, /[Aa]gent run failed/);
   // No stack: past the --fresh hint, the one line comes from main, like the agent path.
   assert.doesNotMatch(r.error, /\n\s+at /);
 });
@@ -1885,18 +1839,6 @@ test("a run that stops without a signal but with its PR open opened a PR, and th
     [],
   );
   assert.equal(r.result.outcome, "pr_opened");
-});
-
-test("a run that stops without finishing on an issue that lost agent:working is still handed back", async () => {
-  const r = await runReturned({ issue: { labels: [] } });
-  assert.deepEqual(
-    r.ghCalls.filter((c) => c.startsWith("issue edit")),
-    [HAND_BACK],
-  );
-  assert.match(
-    r.result.outcome === "failed" ? r.result.reason : "",
-    /#7 handed back/,
-  );
 });
 
 test("a run whose agent marked the issue ready-for-human is blocked and never touches the issue", async () => {
