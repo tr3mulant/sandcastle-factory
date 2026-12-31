@@ -29,6 +29,8 @@ CONSTANTS
                     \*   or the blocked agent's, also removes ready-for-agent
                     \* "frontend hands back inside the Claim": under --events a run that failed past the
                     \*   claim keeps the Claim, and the Frontend's Hand-back ends with --clear-claim
+                    \* "frontend requeues": a Frontend's Hand-back returns the issue to ready-for-agent,
+                    \*   as a direct run's does, so a failed run is retried with no human
                     \* "unassign names the login": every unassign is DELETE issues/<n>/assignees, which
                     \*   removes one login and reads nothing, in place of gh's write-back of the list it read
 
@@ -123,7 +125,7 @@ EditReads(r) ==
   /\ todo' = [todo EXCEPT ![r] = CASE pc[r] = "claim read" -> ClaimEdit
                                    [] pc[r] = "hb read"    -> HandBackEdit
                                    [] pc[r] = "block read" -> BlockEdit
-                                   [] pc[r] = "fe read"    -> BlockEdit]
+                                   [] pc[r] = "fe read"    -> IF "frontend requeues" \in Amend THEN HandBackEdit ELSE BlockEdit]
   /\ pc' = [pc EXCEPT ![r] = CASE pc[r] = "claim read" -> "claim edit"
                                [] pc[r] = "hb read"    -> "hb edit"
                                [] pc[r] = "block read" -> "block edit"

@@ -66,6 +66,8 @@ Each scenario runs as #99 decided it (`Amend = {}`) and again as `-amended`, wit
 
 Removing `ready-for-human` in the claim edit, in place of the gate change, holds in `dead-run-*` and breaks in `claim-gh-fails-amended-claim`: that removal is one more call that can fail. Naming the login in every unassign was tried and is not needed once the Hand-back is inside the Claim.
 
+**4. Automatic retries hold, when the Hand-back is inside the Claim.** With the two changes, a Frontend's Hand-back may return the issue to `ready-for-agent`, as a direct run's does (`-requeue`: `frontend-hand-back`, `frontend-and-direct`, `dead-run-own-logins` and `claim-gh-fails` all hold). Outside the Claim the same Hand-back breaks `NoStuckClaim`, and with one failed call of a claim edit `NoDoubleClaim` (`-requeue-outside`). So #99's rule "a Frontend's Hand-back must never add `ready-for-agent`" is needed only while that Hand-back is outside the Claim.
+
 **Limits that stay, each fixed by `--clear-claim` or one Hand-back:**
 
 - A Hand-back whose `gh` call fails leaves the issue claimed, as on `main`. The Claim is still dropped.
