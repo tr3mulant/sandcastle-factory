@@ -15,6 +15,7 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -241,6 +242,33 @@ test("a second sync while one runs is refused", async () => {
   } finally {
     process.kill(-first.pid!, "SIGKILL");
   }
+});
+
+test("a host without flock(1) fails the sync with the tool to install, not as a running sync", () => {
+  const f = factory();
+  // Every tool sync.sh calls before its lock, and no flock.
+  const bin = mkdtempSync(join(tmpdir(), "no-flock-"));
+  for (const tool of ["dirname", "uname", "mkdir"]) {
+    const path = execFileSync("sh", ["-c", 'command -v "$1"', "sh", tool], {
+      encoding: "utf8",
+    }).trim();
+    symlinkSync(path, join(bin, tool));
+  }
+  const r = spawnSync("/bin/sh", ["sync.sh"], {
+    cwd: f.root,
+    env: { PATH: bin },
+    encoding: "utf8",
+  });
+  assert.deepEqual(
+    { status: r.status, stderr: r.stderr },
+    {
+      status: 1,
+      stderr:
+        process.platform === "darwin"
+          ? "flock(1) not found: run brew install flock, the factory needs it for its locks\n"
+          : "flock(1) not found: install util-linux, the factory needs it for its locks\n",
+    },
+  );
 });
 
 test("a sync that can't fast-forward the root fails before it builds", () => {

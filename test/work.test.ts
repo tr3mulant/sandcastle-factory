@@ -2630,7 +2630,9 @@ test("a host without flock(1) stops the run with the tool to install", async () 
       type: "result",
       outcome: "failed",
       reason:
-        "flock(1) not found: install util-linux, the factory needs it for its locks",
+        process.platform === "darwin"
+          ? "flock(1) not found: run brew install flock, the factory needs it for its locks"
+          : "flock(1) not found: install util-linux, the factory needs it for its locks",
     });
   } finally {
     process.env.PATH = path;
