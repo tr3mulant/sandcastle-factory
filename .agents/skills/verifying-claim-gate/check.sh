@@ -23,7 +23,7 @@ for arg in "$@"; do
 done
 
 # The code the model describes; SKILL.md records the commit it was last compared with.
-COVERED=(src/work.ts src/run-plan.ts prompts/work-issue.md docs/frontend-protocol.md)
+COVERED=(src/claim.ts src/github.ts src/work.ts prompts/work-issue.md docs/frontend-protocol.md)
 
 TLC_VERSION=1.7.4
 TLC_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88

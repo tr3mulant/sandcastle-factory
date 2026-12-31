@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { claimGate } from "../src/claim.ts";
 import { DRAIN_LOCK, stateLock } from "../src/drain.ts";
 import { agentLog, buildLog, factoryLog } from "../src/logs.ts";
 import { parsePackageList } from "../src/package-list.ts";
@@ -50,7 +51,7 @@ function shapes() {
       dirs: plan.run.dirs,
       record: plan.run.record,
       installFailed: plan.run.installFailed,
-      claimGate: plan.run.claimGate,
+      claimGate: claimGate(issue),
     },
     packageList: {
       path: plan.image.packageList,
