@@ -45,8 +45,7 @@ export function registerRun(
     return {
       type: "result",
       outcome: "failed",
-      reason:
-        "flock(1) not found: install util-linux, the factory needs it for its locks",
+      reason: `flock(1) not found: ${process.platform === "darwin" ? "run brew install flock" : "install util-linux"}, the factory needs it for its locks`,
     };
   }
   closeSync(state);
