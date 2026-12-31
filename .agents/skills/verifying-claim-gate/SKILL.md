@@ -7,7 +7,7 @@ description: Model-check the Claim, the Claim Gate and the Hand-back (TLA+). Use
 
 `ClaimGate.tla` models what several runs of `npm run work` do to ONE issue, one GitHub API call per step, and TLC tries every order of those steps. Tests can't: the bugs live between two `gh` calls of different processes. The design it models is [ADR 0003](../../../docs/adr/0003-the-claim-is-a-ref-and-every-hand-back-is-inside-it.md).
 
-Sync commit: `5b6366b` (the model was last compared with the covered code at this commit)
+Sync commit: `7f25992` (the model was last compared with the covered code at this commit)
 
 ## The rules
 
