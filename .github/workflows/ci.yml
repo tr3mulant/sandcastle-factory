@@ -29,5 +29,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' }}
       - run: npm run lint:sh
         if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' }}
+      - run: brew install flock
+        if: ${{ runner.os == 'macOS' }}
       - run: npm test
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
