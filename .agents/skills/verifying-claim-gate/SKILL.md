@@ -7,7 +7,7 @@ description: Model-check the Claim Gate, the claim and the Hand-back (TLA+). Use
 
 `ClaimGate.tla` models what several runs of `npm run work` do to ONE issue, one GitHub API call per step, and TLC tries every order of those steps. Tests can't: the bugs live between two `gh` calls of different processes.
 
-Sync commit: `c599d09` (the model was last compared with the covered code at this commit)
+Sync commit: `fafdd5a` (the model was last compared with the covered code at this commit)
 
 ## The rules
 
@@ -23,7 +23,7 @@ Sync commit: `c599d09` (the model was last compared with the covered code at thi
 .agents/skills/verifying-claim-gate/check.sh
 ```
 
-About 20 s: one TLC run per rule per scenario, about 1 s each. Name scenarios as arguments to run only those. Needs Java 11+; the first run downloads TLC 1.7.4 (checksum-pinned) to `~/.cache/sandcastle-factory/`. Each line is one scenario: a `.cfg` beside the script, whose constants the CONSTANTS comments at the top of `ClaimGate.tla` explain. The `.cfg`'s first line, its expect line, lists the rules that break in it today and why: `\* expect: holds` or `\* expect: <rules> | <why>`.
+About 3 minutes: one TLC run per rule per scenario. Name scenarios as arguments to run only those. Needs Java 11+; the first run downloads TLC 1.7.4 (checksum-pinned) to `~/.cache/sandcastle-factory/`. Each line is one scenario: a `.cfg` beside the script, whose constants the CONSTANTS comments at the top of `ClaimGate.tla` explain. The `.cfg`'s first line, its expect line, lists the rules that break in it today and why: `\* expect: holds` or `\* expect: <rules> | <why>`.
 
 - `ok`: every rule holds. `known`: exactly the rules in the expect line break, as recorded under Findings. Exit 0.
 - `BROKEN`: a rule broke that the expect line says holds. The script prints the steps. Exit 1.
