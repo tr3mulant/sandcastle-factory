@@ -7,6 +7,11 @@
   # is always safe to delete. Runs hold the marker's lock shared (see launcher.sh). A switch to
   # another State Version Drains first.
   cd "$(dirname "$0")" || exit
+  command -v flock >/dev/null || {
+    [ "$(uname)" = Darwin ] && fix='run brew install flock' || fix='install util-linux'
+    echo "flock(1) not found: $fix, the factory needs it for its locks" >&2
+    exit 1
+  }
   mkdir -p versions || exit
   exec 8>versions/.sync.lock
   flock -xn 8 || {
