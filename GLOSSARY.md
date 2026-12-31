@@ -41,11 +41,15 @@ Everything one run needs, worked out up front from the command line, the Overrid
 _Avoid_: run config, job spec
 
 **Claim Gate**:
-The check on the host, before the image build, that lets an agent take an issue only if a human marked it `ready-for-agent` and nobody is assigned; passing it claims the issue. When two runs pass it at once, a claim comment from each breaks the tie: the lowest comment ID since the issue last got `ready-for-agent` wins, and the other run's claim is refused, with no Hand-back.
+The check on the host, before the image build, that lets an agent take an issue only if a human marked it `ready-for-agent`, it is not labeled `ready-for-human`, and nobody is assigned. A run that passes it takes the Claim, or is refused when another run holds it.
 _Avoid_: approval check, lock
 
+**Claim**:
+One run's hold on an issue: a marker in the Target Repo that only one run can create. A run takes it at the Claim Gate, before it edits the issue, and only the run that holds it edits the issue's labels and assignee, which show the Claim to a human. It is dropped when the run ends, or cleared at the end of a Hand-back that someone else does.
+_Avoid_: lock, lease, reservation, release
+
 **Hand-back**:
-Undoing a claim after a run failed past the Claim Gate: unassigning the issue and swapping `agent:working` back to `ready-for-agent`, with a comment saying why, so the Claim Gate can take it again. Under `--events`, the Frontend does it, not the factory.
+Undoing the edits of a claim after a run failed past the Claim Gate: unassigning the issue and swapping `agent:working` for a queue label, with a comment saying why. It happens while the Claim is still held, and the Claim ends with it. Under `--events`, the Frontend does it, not the factory, and clears the Claim as its last step.
 _Avoid_: release, unclaim
 
 **Frontend**:
@@ -69,7 +73,7 @@ One commit of the factory's code with its own installed dependencies, kept besid
 _Avoid_: release, build, install (and bare "version", which is the Frontend Protocol's first line)
 
 **State Version**:
-The number a Factory Version carries that says whether it can share a Target Repo's clone, locks, Package List and claims with another Factory Version running beside it: the same number means it can.
+The number a Factory Version carries that says whether it can share a Target Repo's clone, locks, Package List and Claims with another Factory Version running beside it: the same number means it can.
 _Avoid_: schema version, compat level
 
 **Drain**:
