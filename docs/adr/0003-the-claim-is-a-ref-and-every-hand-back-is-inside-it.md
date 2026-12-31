@@ -14,6 +14,7 @@ A run used to claim an issue by editing three fields: the assignee, `agent:worki
 ## The Hand-back
 
 - **Every Hand-back is inside the Claim.** A direct run does its own and then drops the Claim. Under `--events` a run that failed past the claim exits with the Claim held, and the Frontend's Hand-back ends by clearing it.
+- **A Frontend hands back a dead run only after `held`.** The factory emits `held` once the ref create has returned. After a factory that died or hung, the Frontend does the Hand-back and `--clear-claim` only if the stream had `held` with no refused `claim` after it. A run that died before `held` took no Claim, and a Hand-back for it could strip the claim and the Claim of another run that is live. A run that dies between the create and `held` leaves the Claim until someone runs `--clear-claim`.
 - **Its rule:** leave the issue alone if its PR is open or it is labeled `ready-for-human`. Otherwise undo the claim. The branch that left an issue alone for lacking `agent:working` goes.
 - **A Hand-back may return the issue to `ready-for-agent`**, a Frontend's too, so a failed run can be retried with no human. The Frontend keeps its own Hand-back and its own comment.
 - **`sh launcher.sh <owner>/<repo> <issue> --clear-claim`** deletes the ref and edits nothing. It does nothing when there is no Claim, starts no run, and is not refused by a Drain. It trusts its caller that no run holds the Claim. A Frontend calls it as the last step of every Hand-back. A dev calls it after resetting the labels of a run that was killed.

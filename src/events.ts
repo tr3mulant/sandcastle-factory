@@ -5,7 +5,7 @@ import { factoryLog } from "./logs.ts";
 import { LABELS } from "./state.ts";
 
 /** The Frontend Protocol major the --events stream speaks: its first line, and the schema in docs/frontend-protocol.schema.json. */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 /**
  * One thing a run reports, as plain JSON-serializable data. `render` turns it into a console line,
@@ -38,6 +38,9 @@ export type RunEvent =
       /** What the dev can do next: edit the Package List, rebuild with --fresh. */
       hints: string[];
     }
+
+  /** The run took the Claim. A Frontend hands back a run that died only after this. Never printed in console mode. */
+  | { type: "held"; issue: string }
   | { type: "claim"; issue: string; claimed: true }
   | { type: "claim"; issue: string; claimed: false; reason: string }
 
@@ -191,6 +194,7 @@ export function render(event: RunEvent): string {
     case "version":
       return `Frontend Protocol v${event.protocol}`;
     case "lease":
+    case "held":
       return "";
     case "message":
       return event.level === "warning" ? `warning: ${event.text}` : event.text;
@@ -338,7 +342,7 @@ export function emit(event: RunEvent, logOnly?: Record<string, string>) {
   const ts = new Date();
   log(event, ts, logOnly);
   if (jsonOut) return jsonOut(jsonLine(event, ts));
-  if (event.type === "lease") return;
+  if (event.type === "lease" || event.type === "held") return;
   const out = render(event);
   if (event.type === "text") {
     process.stdout.write(out);

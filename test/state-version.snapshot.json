@@ -4,10 +4,7 @@
     "clonePath": ".repos/Acme/Widget-API"
   },
   "lockPath": ".repos/.locks/acme__widget-api",
-  "claim": {
-    "marker": "<!-- factory-claim ",
-    "timeline": ".[] | if .event == \"labeled\" and .label.name == \"ready-for-agent\" then {} elif .event == \"commented\" then (.body // \"\" | split(\"\\n\")[] | capture(\"^<!-- factory-claim (?<run>[0-9a-f-]+) -->$\")) as {$run} | {id, run: $run, login: .user.login} else empty end | tojson"
-  },
+  "claimRef": "refs/claims/issue-7",
   "labels": {
     "ready": "ready-for-agent",
     "working": "agent:working",
@@ -18,7 +15,7 @@
     "dirs": ".runs/acme__widget-api",
     "record": "packages-added",
     "installFailed": "install-failed",
-    "claimGate": "if ([.labels[].name] | index(\"ready-for-agent\")) and (.assignees | length == 0) then \"claiming #7\" else error(\"#7 is not labeled ready-for-agent, or is already assigned\") end"
+    "claimGate": "if ([.labels[].name] | index(\"ready-for-agent\")) and ([.labels[].name] | index(\"ready-for-human\") | not) and (.assignees | length == 0) then \"claiming #7\" else error(\"#7 is not labeled ready-for-agent, is labeled ready-for-human, or is already assigned\") end"
   },
   "packageList": {
     "path": ".overrides/acme__widget-api/packages",

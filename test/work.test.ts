@@ -1,7 +1,7 @@
 // work() against real git and fake docker, devcontainer and Sandcastle sandbox: no daemon, network or tokens.
 import { mock, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   appendFileSync,
@@ -64,45 +64,48 @@ exit 0
 
 /**
  * Records each call in $FAKE_DIR/gh-calls. Prints the PRs in $FAKE_DIR/prs/<--head branch> (default none);
- * the issue as the Claim Gate sees it from $FAKE_DIR/gate (default ready-for-agent, unassigned), through its --jq;
- * the issue's labels from $FAKE_DIR/issue (default agent:working) otherwise; the token's owner is $FAKE_GH_LOGIN (default "me").
- * Saves a comment to $FAKE_DIR/comment, but a claim comment to the timeline: $FAKE_DIR/timeline/<n>, one event each in order of n,
- * where a comment's n is its ID (from 101 up, in timeline/next); the timeline API prints them as one page, through its --jq.
- * FAKE_GH_FAIL=1 fails every call like no network; FAKE_GH_FAIL_CMD="issue edit" (or that in $FAKE_DIR/fail-cmd) fails just that one;
- * that in $FAKE_DIR/fail-once fails it once; a number in $FAKE_DIR/fail-edits fails that many "issue edit" calls, the first ones.
- * FAKE_GH_RENDEZVOUS=<dir> holds each Claim Gate read until two runs have reached theirs, so both pass it before either
- * claims; it fails the read after 10 s alone.
+ * the issue as the Claim Gate's nth read sees it from $FAKE_DIR/gate.<n>, else $FAKE_DIR/gate (default ready-for-agent,
+ * unassigned), through its --jq; the issue's labels from $FAKE_DIR/issue (default agent:working) otherwise. Saves a comment
+ * to $FAKE_DIR/comment. A ref is a folder under $FAKE_DIR/refs/: creating one that exists, or deleting one that doesn't,
+ * fails with GitHub's 422. FAKE_GH_FAIL=1 fails every call like no network; a call that starts with FAKE_GH_FAIL_CMD (or
+ * $FAKE_DIR/fail-cmd), e.g. "issue edit", fails; one that starts with $FAKE_DIR/fail-once fails once.
+ * FAKE_GH_RENDEZVOUS=<dir> holds each ref create's answer until two runs have made theirs, so both passed the Claim Gate
+ * before either claims, and neither drops its Claim before the other's create; it fails the create after 10 s alone.
  */
 const FAKE_GH = `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_DIR/gh-calls"
 printf 'call gh %s\\n' "$*" >> "$FAKE_DIR/trace"
-if [ "$1 $2" = "$(cat "$FAKE_DIR/fail-once" 2>/dev/null)" ]; then rm "$FAKE_DIR/fail-once"; echo "fake gh failed" >&2; exit 1; fi
-if [ "$1 $2" = "issue edit" ] && [ "$(cat "$FAKE_DIR/fail-edits" 2>/dev/null || echo 0)" -gt 0 ]; then echo $(( $(cat "$FAKE_DIR/fail-edits") - 1 )) > "$FAKE_DIR/fail-edits"; echo "fake gh failed" >&2; exit 1; fi
-if [ -n "\${FAKE_GH_FAIL:-}" ] || [ "$1 $2" = "\${FAKE_GH_FAIL_CMD:-$(cat "$FAKE_DIR/fail-cmd" 2>/dev/null)}" ]; then echo "fake gh failed" >&2; exit 1; fi
+fail() { echo "\${1:-fake gh failed}" >&2; exit 1; }
+once=$(cat "$FAKE_DIR/fail-once" 2>/dev/null)
+if [ -n "$once" ]; then case "$*" in "$once"*) rm "$FAKE_DIR/fail-once"; fail;; esac; fi
+if [ -n "\${FAKE_GH_FAIL:-}" ]; then fail; fi
+cmd=\${FAKE_GH_FAIL_CMD:-$(cat "$FAKE_DIR/fail-cmd" 2>/dev/null)}
+if [ -n "$cmd" ]; then case "$*" in "$cmd"*) fail;; esac; fi
 prev=; jq=; for a; do if [ "$prev" = --jq ]; then jq=$a; fi; prev=$a; done
-t=$FAKE_DIR/timeline
 case "$1 $2" in
   "issue view")
-    if [ -n "$jq" ] && [ -n "\${FAKE_GH_RENDEZVOUS:-}" ]; then
-      touch "$FAKE_GH_RENDEZVOUS/$$"; i=0
-      while [ "$(ls "$FAKE_GH_RENDEZVOUS" | wc -l)" -lt 2 ]; do
-        i=$((i + 1)); if [ "$i" -gt 200 ]; then echo "fake gh: no other run at the Claim Gate" >&2; exit 1; fi; sleep 0.05
-      done
+    if [ -n "$jq" ]; then
+      n=$(( $(cat "$FAKE_DIR/gate.count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_DIR/gate.count"
+      g=$FAKE_DIR/gate.$n; [ -f "$g" ] || g=$FAKE_DIR/gate
+      { cat "$g" 2>/dev/null || echo '{"labels":[{"name":"ready-for-agent"}],"assignees":[]}'; } | jq -r "$jq"; exit
     fi
-    if [ -n "$jq" ]; then { cat "$FAKE_DIR/gate" 2>/dev/null || echo '{"labels":[{"name":"ready-for-agent"}],"assignees":[]}'; } | jq -r "$jq"; exit; fi
-    cat "$FAKE_DIR/issue" 2>/dev/null || echo '{"labels":[{"name":"agent:working"}],"assignees":[{"login":"'"\${FAKE_GH_LOGIN:-me}"'"}]}'; exit 0;;
-  "issue comment")
-    body=$(cat)
-    case "$body" in
-      *"<!-- factory-claim "*)
-        # Locked until exit, so two runs' comments get two IDs, and no comment shows before one with a lower ID.
-        mkdir -p "$t"; exec 9>>"$t/next"; flock 9; n=$(cat "$t/next"); id=$(( \${n:-100} + 1 )); echo "$id" > "$t/next"
-        printf '%s' "$body" | jq -Rsc --argjson id "$id" --arg login "\${FAKE_GH_LOGIN:-me}" '{event: "commented", id: $id, body: ., user: {login: $login}}' > "$t/$id";;
-      *) printf '%s' "$body" > "$FAKE_DIR/comment";;
-    esac; exit 0;;
-  "api user") echo "\${FAKE_GH_LOGIN:-me}"; exit 0;;
-  "api repos/"*/timeline) for n in $(ls "$t" 2>/dev/null | grep -v next | sort -n); do cat "$t/$n"; done | jq -rs "$jq"; exit;;
-  "api -X") case "$4" in */comments/*) rm "$t/\${4##*/}";; esac; exit;;
+    cat "$FAKE_DIR/issue" 2>/dev/null || echo '{"labels":[{"name":"agent:working"}],"assignees":[{"login":"me"}]}'; exit 0;;
+  "issue comment") cat > "$FAKE_DIR/comment"; exit 0;;
+  "api -X")
+    if [ "$3" = POST ]; then
+      for a; do case "$a" in ref=*) ref=\${a#ref=};; esac; done
+      mkdir -p "$FAKE_DIR/$(dirname "$ref")"
+      mkdir "$FAKE_DIR/$ref" 2>/dev/null; made=$?
+      if [ -n "\${FAKE_GH_RENDEZVOUS:-}" ]; then
+        touch "$FAKE_GH_RENDEZVOUS/$$"; i=0
+        while [ "$(ls "$FAKE_GH_RENDEZVOUS" | wc -l)" -lt 2 ]; do
+          i=$((i + 1)); if [ "$i" -gt 200 ]; then fail "fake gh: no other run taking the Claim"; fi; sleep 0.05
+        done
+      fi
+      [ "$made" = 0 ] || fail "gh: Reference already exists (HTTP 422)"
+    else
+      rmdir "$FAKE_DIR/\${4#*/git/}" 2>/dev/null || fail "gh: Reference does not exist (HTTP 422)"
+    fi; exit 0;;
   "issue edit"|"label create") exit 0;;
 esac
 prev=; for a; do if [ "$prev" = --head ]; then head=$a; fi; prev=$a; done
@@ -117,6 +120,12 @@ exec '${execFileSync("sh", ["-c", `command -v ${command}`], { encoding: "utf8" }
 
 /** Where the agent sees its run dir. */
 const RUN_MOUNT = "/home/agent/.factory-run";
+
+/** The command a refused run names for clearing the Claim on #7 that a dead run left. */
+const CLEAR = "npm run work -- acme/widget-api 7 --clear-claim";
+
+/** The gh call that drops the Claim on #7. */
+const DROP = "api -X DELETE repos/acme/widget-api/git/refs/claims/issue-7";
 
 // What Sandcastle's sandbox.run() returns, as far as work() reads it.
 const RETURNED = {
@@ -266,23 +275,9 @@ function setup(
     calls: () => readFileSync(join(fake, "calls"), "utf8").trim().split("\n"),
     faked: (file: string) => readFileSync(join(fake, file), "utf8"),
 
-    /** A human adds ready-for-agent again, as before any later run of a claimed issue: earlier claim comments stop counting. */
-    relabel: () =>
-      timeline(fake, { event: "labeled", label: { name: "ready-for-agent" } }),
+    /** Whether some run holds the Claim on #7 in the fake Target Repo. */
+    held: () => existsSync(join(fake, "refs/claims/issue-7")),
   };
-}
-
-/** Appends `event` to the fake issue's timeline, at the next comment ID unless `id` is given. */
-function timeline(fake: string, event: object, id?: number) {
-  const t = join(fake, "timeline");
-  mkdirSync(t, { recursive: true });
-  const n =
-    id ??
-    Number(
-      readFileSync(join(t, "next"), { encoding: "utf8", flag: "a+" }) || 100,
-    ) + 1;
-  if (id === undefined) writeFileSync(join(t, "next"), `${n}`);
-  writeFileSync(join(t, `${n}`), JSON.stringify(event));
 }
 
 /**
@@ -390,7 +385,6 @@ test("an empty --signature stops the run before the Claim Gate", async () => {
 test("a second run fetches instead of cloning, and merges the agent's packages into the Package List", async () => {
   const s = setup({ "composer.json": composerJson });
   await s.work();
-  s.relabel();
   // The dev's own line: the merge appends after it and never rewrites the file.
   const packages = join(s.root, ".overrides/acme__widget-api/packages");
   writeFileSync(packages, "git\n");
@@ -563,8 +557,6 @@ async function overlap(issue: string) {
     const dir = s.mounted();
     writeFileSync(join(dir, "packages-added"), "libpng-dev\n");
     writeFileSync(join(dir, "scratch"), "x");
-    // The fake has one timeline for every issue: a fresh ready-for-agent stands in for #8's own, so A's claim doesn't count there.
-    if (issue !== "7") s.relabel();
     b = await s.workOn(issue).catch((e: Error) => e);
     after = {
       files: readdirSync(dir).sort(),
@@ -670,19 +662,14 @@ process.exitCode = exitCode(result);
 
 /**
  * Two --events runs on `issues` of acme/widget-api, each its own process as in production, started at the same
- * moment in one factory root. Each has its own fake gh, but one timeline when both are on one issue, and both pass
- * the Claim Gate before either claims. Returns the root, and per run its issue, package, stdout events and exit code.
+ * moment in one factory root. Each has its own fake gh on one fake Target Repo's refs, and both pass the Claim Gate
+ * before either takes the Claim. Returns the root, and per run its issue, package, stdout events, exit code and gh calls.
  */
 async function together(issues: [string, string]) {
   const fakes = issues.map(() => setup({ "composer.json": composerJson }));
   const { root, deps } = fakes[0];
-  if (issues[0] === issues[1]) {
-    mkdirSync(join(fakes[0].fake, "timeline"));
-    symlinkSync(
-      join(fakes[0].fake, "timeline"),
-      join(fakes[1].fake, "timeline"),
-    );
-  }
+  mkdirSync(join(fakes[0].fake, "refs"));
+  symlinkSync(join(fakes[0].fake, "refs"), join(fakes[1].fake, "refs"));
   const gate = join(dirname(root), "gate");
   mkdirSync(gate);
   const runs = await Promise.all(
@@ -705,6 +692,7 @@ async function together(issues: [string, string]) {
         pkg,
         events: assertProtocol(out.trimEnd().split("\n")),
         code,
+        ghCalls: s.faked("gh-calls").trim().split("\n"),
       };
     }),
   );
@@ -771,7 +759,7 @@ test("two runs started at the same moment on two issues of one repo each claim t
   assert.deepEqual(readdirSync(join(root, ".runs/acme__widget-api")), []);
 });
 
-test("of two runs started at the same moment on one issue, one claims and opens its PR, and the other is refused and deletes its claim comment", async () => {
+test("of two runs started at the same moment on one issue, one takes the Claim and opens its PR, and the other gets a 422 and never edits the issue", async () => {
   const { root, runs } = await together(["7", "7"]);
   const won = runs.filter((r) => r.code === 0);
   const lost = runs.filter((r) => r.code !== 0);
@@ -787,17 +775,21 @@ test("of two runs started at the same moment on one issue, one claims and opens 
       type: "claim",
       issue: "7",
       claimed: false,
-      reason: "another run claimed #7 first (claim comment 101 by me)",
+      reason: `another run holds the Claim on #7. If that run is dead, clear it: ${CLEAR}`,
     },
   ]);
   assert.deepEqual(ofType(lost[0].events, "result"), [
     { type: "result", outcome: "failed", reason: "claim refused" },
   ]);
   assert.equal(lost[0].code, 1);
-  assert.deepEqual(readdirSync(join(dirname(root), "fake/timeline")).sort(), [
-    "101",
-    "next",
-  ]);
+  assert.deepEqual(
+    lost[0].ghCalls.filter((c) =>
+      /^(issue (edit|comment)|api -X DELETE)/.test(c),
+    ),
+    [],
+  );
+  // The winner dropped its Claim when it ended.
+  assert.deepEqual(readdirSync(join(dirname(root), "fake/refs/claims")), []);
   assert.equal(
     readFileSync(join(root, ".overrides/acme__widget-api/packages"), "utf8"),
     `${won[0].pkg}\n`,
@@ -1010,7 +1002,6 @@ async function withBranches(
 ) {
   const s = setup({ "composer.json": composerJson }, { env });
   await s.work(); // clones; no agent/* branches yet, so no PR lookups
-  s.relabel();
   for (const [branch, list] of Object.entries(prs)) {
     execFileSync("git", ["-C", s.clone, "branch", branch, "origin/HEAD"]);
     const headRefOid = execFileSync(
@@ -1211,7 +1202,7 @@ type Failed = {
  * call `at` (default run). `preserved`: closing the sandbox kept its worktree. `prs`: the branch's PRs; `breakClone`: the clone is gone by the hand-back, so git can't count;
  * `issue`: the issue as the agent left it; `ghFail`: the gh command that fails after the claim;
  * `events`: --events mode; `args`: extra flags for the run. Returns the failed result, its reason, exit code and resetsAt, the
- * console.error lines, the gh calls after the claim and the comment posted.
+ * console.error lines, the gh calls after the claim, the comment posted and whether the Claim is still held.
  */
 async function runFailed({
   message = LIMIT,
@@ -1301,6 +1292,7 @@ async function runFailed({
     comment,
     closes: s.closes(),
     lines: [...s.lines],
+    held: s.held(),
   };
 }
 
@@ -1353,17 +1345,21 @@ test("any other agent failure stops with its reason and the same hand-back, and 
   assert.doesNotMatch(r.comment!, /Usage limit/);
 });
 
-test("an issue the agent already moved to ready-for-human keeps its labels and assignee, and still gets the comment", async () => {
+test("a direct run that fails on an issue labeled ready-for-human keeps its labels and assignee, still gets the comment, and drops the Claim", async () => {
   const r = await runFailed({
     tag: "AgentIdleTimeoutError",
     message: "idle",
-    issue: { labels: [{ name: "ready-for-human" }] },
+    issue: {
+      labels: [{ name: "ready-for-agent" }, { name: "ready-for-human" }],
+    },
   });
   assert.deepEqual(
     r.ghCalls.filter((c) => c.startsWith("issue edit")),
     [],
   );
-  assert.match(r.stop, /#7 left as is \(no agent:working label\)/);
+  assert.equal(r.ghCalls.at(-1), DROP);
+  assert.equal(r.held, false);
+  assert.match(r.stop, /#7 left as is \(labeled ready-for-human\)/);
   assert.match(r.comment!, /^## Agent run failed$/m);
   // The Claim Gate refuses it, so no rerun advice.
   assert.doesNotMatch(r.stop + r.comment!, /Rerun/);
@@ -1466,7 +1462,26 @@ test("--events: a gate refusal is the version, the refused claim, then a failed 
   assert.equal(events[1].claimed, false);
 });
 
-test("a gate refusal prints why, stops with claim refused, and builds nothing", async () => {
+test("--events: held comes once the run took the Claim, before a refusal of the second gate read, and never for a run that got a 422", async () => {
+  const types = async (s: ReturnType<typeof setup>) => {
+    s.deps.events = true;
+    await s.work();
+    return s.lines
+      .map((l) => JSON.parse(l).type)
+      .filter((type) => type !== "message" && type !== "lease");
+  };
+  const took = setup({ "composer.json": composerJson });
+  writeFileSync(
+    join(took.fake, "gate.2"),
+    JSON.stringify({ labels: [], assignees: [] }),
+  );
+  assert.deepEqual(await types(took), ["version", "held", "claim", "result"]);
+  const lost = setup({ "composer.json": composerJson });
+  mkdirSync(join(lost.fake, "refs/claims/issue-7"), { recursive: true });
+  assert.deepEqual(await types(lost), ["version", "claim", "result"]);
+});
+
+test("a gate refusal prints why, stops with claim refused, takes no Claim, and builds nothing", async () => {
   const r = await refused({
     labels: [{ name: "ready-for-agent" }],
     assignees: [{ login: "someone" }],
@@ -1474,33 +1489,36 @@ test("a gate refusal prints why, stops with claim refused, and builds nothing", 
   assert.equal(r.stop, "claim refused");
   assert.ok(
     r.out.log.some((l) =>
-      /^#7 not claimed: .*#7 is not labeled ready-for-agent, or is already assigned/.test(
+      /^#7 not claimed: .*#7 is not labeled ready-for-agent, is labeled ready-for-human, or is already assigned/.test(
         l,
       ),
     ),
     r.out.log.join("\n"),
   );
   assert.ok(
-    !r.ghCalls.some((c) => c.startsWith("issue edit")),
+    !r.ghCalls.some((c) => c.startsWith("issue edit") || c.startsWith("api")),
     r.ghCalls.join("\n"),
   );
   assert.equal(r.built, false);
   assert.equal(r.ran, false);
 });
 
-test("a gh failure in the gate or the claim is a refusal with gh's error", async () => {
-  for (const cmd of [
-    "issue view",
-    "label create",
-    "issue edit",
-    "issue comment",
-  ]) {
+test("an issue labeled ready-for-agent and ready-for-human is refused at the Claim Gate", async () => {
+  const r = await refused({
+    labels: [{ name: "ready-for-agent" }, { name: "ready-for-human" }],
+    assignees: [],
+  });
+  assert.equal(r.stop, "claim refused");
+  assert.ok(
+    !r.ghCalls.some((c) => c.startsWith("issue edit") || c.startsWith("api")),
+    r.ghCalls.join("\n"),
+  );
+  assert.equal(r.built, false);
+});
+
+test("a gh failure in the Claim Gate is a refusal with gh's error, before the Claim is taken", async () => {
+  for (const cmd of ["issue view", "label create"]) {
     const s = setup({ "composer.json": composerJson });
-    // As the gate saw it: a failed claim edit that changed nothing.
-    writeFileSync(
-      join(s.fake, "issue"),
-      JSON.stringify({ labels: [{ name: "ready-for-agent" }], assignees: [] }),
-    );
     writeFileSync(join(s.fake, "fail-cmd"), cmd);
     const r = await refused(undefined, s);
     assert.equal(r.stop, "claim refused", cmd);
@@ -1508,428 +1526,154 @@ test("a gh failure in the gate or the claim is a refusal with gh's error", async
       r.out.log.includes("#7 not claimed: fake gh failed"),
       `${cmd}: ${r.out.log.join("\n")}`,
     );
+    assert.ok(!r.ghCalls.some((c) => c.startsWith("api")), cmd);
     assert.equal(r.built, false, cmd);
   }
 });
 
-test("a claim edit that fails after any of it landed is a claim, then a failed result the Frontend hands back", async () => {
-  const issues = {
-    "assigned to us": {
-      labels: [{ name: "ready-for-agent" }],
-      assignees: [{ login: "me" }],
-    },
-    "only labeled": { labels: [{ name: "agent:working" }], assignees: [] },
-    "only ready-for-agent removed": { labels: [], assignees: [] },
-    "read-back failed": undefined,
-  };
-  for (const [name, issue] of Object.entries(issues)) {
-    const s = setup({ "composer.json": composerJson });
-    s.deps.events = true;
-    writeFileSync(join(s.fake, "fail-cmd"), "issue edit");
-    if (issue) writeFileSync(join(s.fake, "issue"), JSON.stringify(issue));
-    else writeFileSync(join(s.fake, "issue"), "not json");
-    const result = await s.work();
-    const events = s.lines
-      .map((l) => JSON.parse(l))
-      .filter((e) => e.type === "claim" || e.type === "result")
-      .map(({ ts: _ts, ...e }) => e);
-    assert.deepEqual(
-      events,
-      [
-        { type: "claim", issue: "7", claimed: true },
-        {
-          type: "result",
-          outcome: "failed",
-          reason:
-            "claiming #7 failed partway: fake gh failed\nready-for-agent may still be on #7, and then claim comment 101 wins every later tie: delete it before a rerun.",
-        },
-      ],
-      name,
-    );
-    assert.deepEqual(
-      { ...result, ts: undefined },
-      { ...events[1], ts: undefined },
-      name,
-    );
-    assert.equal(s.runs.length, 0, name);
-  }
-});
-
-test("without --events, a claim edit that landed and then failed is handed back, whichever part landed", async () => {
-  const issues = {
-    "all landed": {
-      labels: [{ name: "agent:working" }],
-      assignees: [{ login: "me" }],
-    },
-    "only assigned": {
-      labels: [{ name: "ready-for-agent" }],
-      assignees: [{ login: "me" }],
-    },
-    "only ready-for-agent removed": { labels: [], assignees: [] },
-  };
-  for (const [name, issue] of Object.entries(issues)) {
-    const s = setup({ "composer.json": composerJson });
-    writeFileSync(join(s.fake, "fail-once"), "issue edit");
-    writeFileSync(join(s.fake, "issue"), JSON.stringify(issue));
-    let result: ResultEvent | undefined;
-    await logged(async () => (result = await s.work()));
-    assert.match(
-      result?.outcome === "failed" ? result.reason : "",
-      /^run failed after claiming\. #7 handed back;/,
-      name,
-    );
-    assert.match(
-      s.faked("gh-calls"),
-      /^issue edit 7 .*--remove-assignee @me .*--add-label ready-for-agent/m,
-      name,
-    );
-    assert.match(
-      s.faked("comment"),
-      /claiming #7 failed partway: fake gh failed/,
-      name,
-    );
-  }
-});
-
-test("a claim edit that fails on an issue another runner claimed is a refusal", async () => {
+test("a Claim create that fails with something other than a 422 refuses the run with GitHub's reason and deletes nothing", async () => {
   const s = setup({ "composer.json": composerJson });
-  writeFileSync(
-    join(s.fake, "issue"),
-    JSON.stringify({
-      labels: [{ name: "agent:working" }],
-      assignees: [{ login: "other" }],
-    }),
-  );
-  writeFileSync(join(s.fake, "fail-cmd"), "issue edit");
+  writeFileSync(join(s.fake, "fail-cmd"), "api -X POST");
   const r = await refused(undefined, s);
   assert.equal(r.stop, "claim refused");
   assert.ok(
-    !r.ghCalls.some((c) => c.includes("--remove-assignee")),
+    r.out.log.includes(
+      `#7 not claimed: can't take the Claim on #7: fake gh failed. If GitHub made it anyway and no run is working #7, clear it: ${CLEAR}`,
+    ),
+    r.out.log.join("\n"),
+  );
+  assert.ok(
+    !r.ghCalls.some(
+      (c) => c.startsWith("api -X DELETE") || c.startsWith("issue edit"),
+    ),
     r.ghCalls.join("\n"),
   );
+  assert.equal(r.built, false);
+});
+
+test("a second Claim Gate read that refuses drops the Claim and makes no edit", async () => {
+  const s = setup({ "composer.json": composerJson });
+  // A run that ended between this run's two reads left the issue claimed.
+  writeFileSync(
+    join(s.fake, "gate.2"),
+    JSON.stringify({
+      labels: [{ name: "agent:working" }],
+      assignees: [{ login: "me" }],
+    }),
+  );
+  const r = await refused(undefined, s);
+  assert.equal(r.stop, "claim refused");
+  assert.ok(
+    r.out.log.some((l) => /^#7 not claimed: .*already assigned/.test(l)),
+    r.out.log.join("\n"),
+  );
+  assert.deepEqual(
+    r.ghCalls
+      .filter((c) => c.startsWith("api") || c.startsWith("issue edit"))
+      .map((c) => c.split(" -f ")[0]),
+    ["api -X POST repos/acme/widget-api/git/refs", DROP],
+  );
+  assert.equal(r.ghCalls.at(-1), DROP);
+  assert.equal(s.held(), false);
+  assert.equal(r.built, false);
+});
+
+test("--events: a claim edit that fails is a claim, then a failed result, with the Claim still held for the Frontend's Hand-back", async () => {
+  const s = setup({ "composer.json": composerJson });
+  s.deps.events = true;
+  writeFileSync(join(s.fake, "fail-cmd"), "issue edit");
+  const result = await s.work();
+  const events = s.lines
+    .map((l) => JSON.parse(l))
+    .filter((e) => e.type === "claim" || e.type === "result")
+    .map(({ ts: _ts, ...e }) => e);
+  assert.deepEqual(events, [
+    { type: "claim", issue: "7", claimed: true },
+    {
+      type: "result",
+      outcome: "failed",
+      reason: "claiming #7 failed: fake gh failed",
+    },
+  ]);
+  assert.deepEqual(
+    { ...result, ts: undefined },
+    { ...events[1], ts: undefined },
+  );
+  assert.ok(!s.faked("gh-calls").includes(DROP));
+  assert.equal(s.held(), true);
+  assert.equal(s.runs.length, 0);
+});
+
+test("without --events, a claim edit that fails is handed back, then the Claim is dropped", async () => {
+  const s = setup({ "composer.json": composerJson });
+  writeFileSync(join(s.fake, "fail-once"), "issue edit");
+  let result: ResultEvent | undefined;
+  await logged(async () => (result = await s.work()));
+  assert.match(
+    result?.outcome === "failed" ? result.reason : "",
+    /^run failed after claiming\. #7 handed back;/,
+  );
+  const calls = s.faked("gh-calls").trim().split("\n");
+  assert.deepEqual(
+    calls.filter((c) => c.startsWith("issue edit")),
+    [CLAIM_EDIT, HAND_BACK],
+  );
+  assert.equal(calls.at(-1), DROP);
+  assert.match(s.faked("comment"), /claiming #7 failed: fake gh failed/);
+  assert.equal(s.runs.length, 0);
 });
 
 const CLAIM_EDIT =
   "issue edit 7 --repo acme/widget-api --add-assignee @me --add-label agent:working --remove-label ready-for-agent";
 
-/** Another run's claim comment on #7, as the timeline returns it. */
-const claimComment = (id: number, login: string) => ({
-  event: "commented",
-  id,
-  user: { login },
-  body: `${DEFAULT_SIGNATURE}\n\n<!-- factory-claim 00000000-0000-4000-8000-0000000000${id} -->\nClaimed by a factory run.`,
-});
+const HAND_BACK =
+  "issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent";
 
-/**
- * Two factories, the second with the token of `login`, run #7 on one GitHub: the second starts while the first's
- * agent runs, and the fake gate still lets it through, as if both read the gate before either claimed.
- */
-async function race(login: string) {
+test("of two runs on one issue, the second gets a 422 while the first holds the Claim, never edits or comments, and names --clear-claim", async () => {
+  // Two factories on one GitHub: the second starts while the first's agent runs, and its Claim Gate still lets it through.
   const a = setup({ "composer.json": composerJson });
-  const b = setup(
-    { "composer.json": composerJson },
-    { env: { FAKE_GH_LOGIN: login } },
-  );
-  mkdirSync(join(a.fake, "timeline"));
-  symlinkSync(join(a.fake, "timeline"), join(b.fake, "timeline"));
+  const b = setup({ "composer.json": composerJson });
+  mkdirSync(join(a.fake, "refs"));
+  symlinkSync(join(a.fake, "refs"), join(b.fake, "refs"));
   let second: Awaited<ReturnType<typeof refused>> | undefined;
   a.box.run = async () => {
     second = await refused(undefined, b);
     return RETURNED;
   };
   const first = await logged(() => a.work());
-  return {
-    first,
-    ranFirst: a.runs.length,
-    second: second!,
-    timeline: readdirSync(join(a.fake, "timeline")).filter((f) => f !== "next"),
-  };
-}
-
-test("of two runs under one login that both pass the Claim Gate, only the first claim comment's claims, and the other cleans up without a Hand-back", async () => {
-  const r = await race("me");
-  assert.ok(r.first.log.includes("claimed #7"), r.first.log.join("\n"));
-  assert.equal(r.ranFirst, 1);
-  assert.equal(r.second.stop, "claim refused");
+  assert.ok(first.log.includes("claimed #7"), first.log.join("\n"));
+  assert.equal(a.runs.length, 1);
+  assert.equal(second!.stop, "claim refused");
   assert.ok(
-    r.second.out.log.includes(
-      "#7 not claimed: another run claimed #7 first (claim comment 101 by me)",
+    second!.out.log.includes(
+      `#7 not claimed: another run holds the Claim on #7. If that run is dead, clear it: ${CLEAR}`,
     ),
-    r.second.out.log.join("\n"),
-  );
-  assert.equal(r.second.built, false);
-  assert.equal(r.second.ran, false);
-  // Its assignee is the winner's too, so it keeps it, and it never touches the labels.
-  assert.deepEqual(
-    r.second.ghCalls.filter((c) => c.startsWith("issue edit")),
-    [CLAIM_EDIT],
-  );
-  assert.ok(
-    r.second.ghCalls.includes(
-      "api -X DELETE repos/acme/widget-api/issues/comments/102",
-    ),
-    r.second.ghCalls.join("\n"),
-  );
-  assert.deepEqual(r.timeline, ["101"]);
-});
-
-test("of two runs under different logins that both pass the Claim Gate, the second unassigns only itself", async () => {
-  const r = await race("other");
-  assert.ok(r.first.log.includes("claimed #7"), r.first.log.join("\n"));
-  assert.equal(r.ranFirst, 1);
-  assert.equal(r.second.stop, "claim refused");
-  assert.ok(
-    r.second.out.log.includes(
-      "#7 not claimed: another run claimed #7 first (claim comment 101 by me)",
-    ),
-    r.second.out.log.join("\n"),
-  );
-  assert.equal(r.second.built, false);
-  assert.equal(r.second.ran, false);
-  assert.deepEqual(
-    r.second.ghCalls.filter((c) => c.startsWith("issue edit")),
-    [CLAIM_EDIT],
-  );
-  assert.ok(
-    r.second.ghCalls.includes(
-      "api -X DELETE repos/acme/widget-api/issues/7/assignees -f assignees[]=other",
-    ),
-    r.second.ghCalls.join("\n"),
-  );
-  assert.ok(
-    r.second.ghCalls.includes(
-      "api -X DELETE repos/acme/widget-api/issues/comments/102",
-    ),
-    r.second.ghCalls.join("\n"),
-  );
-  assert.deepEqual(r.timeline, ["101"]);
-});
-
-test("--events: a run whose claim comment came after a rival's is an ordinary refused claim", async () => {
-  const s = setup({ "composer.json": composerJson });
-  s.deps.events = true;
-  // Both posted before either read back.
-  timeline(s.fake, claimComment(50, "rival"), 50);
-  const result = await s.work();
-  assert.deepEqual(result, {
-    type: "result",
-    outcome: "failed",
-    reason: "claim refused",
-  });
-  const claims = s.lines
-    .map((l) => JSON.parse(l))
-    .filter((e) => e.type === "claim")
-    .map(({ ts: _ts, ...e }) => e);
-  assert.deepEqual(claims, [
-    {
-      type: "claim",
-      issue: "7",
-      claimed: false,
-      reason: "another run claimed #7 first (claim comment 50 by rival)",
-    },
-  ]);
-  const ghCalls = s.faked("gh-calls").trim().split("\n");
-  assert.ok(
-    ghCalls.includes(
-      "api -X DELETE repos/acme/widget-api/issues/7/assignees -f assignees[]=me",
-    ),
-    ghCalls.join("\n"),
-  );
-  assert.ok(
-    ghCalls.includes("api -X DELETE repos/acme/widget-api/issues/comments/101"),
-    ghCalls.join("\n"),
-  );
-  assert.equal(s.runs.length, 0);
-  assert.ok(!existsSync(join(s.fake, "calls")));
-});
-
-test("a claim edit that failed partway on an issue a rival's claim comment already holds is a refusal with no Hand-back", async () => {
-  const s = setup({ "composer.json": composerJson });
-  writeFileSync(join(s.fake, "fail-once"), "issue edit");
-  writeFileSync(
-    join(s.fake, "issue"),
-    JSON.stringify({
-      labels: [{ name: "agent:working" }],
-      assignees: [{ login: "me" }],
-    }),
-  );
-  // The rival's claim edit landed whole, so this run's read-back saw a claim it took for its own.
-  timeline(s.fake, claimComment(50, "me"), 50);
-  const r = await refused(undefined, s);
-  assert.equal(r.stop, "claim refused");
-  assert.ok(
-    r.out.log.includes(
-      "#7 not claimed: another run claimed #7 first (claim comment 50 by me)",
-    ),
-    r.out.log.join("\n"),
-  );
-  assert.ok(
-    !r.ghCalls.some(
-      (c) =>
-        c.includes("--remove-assignee") ||
-        c.includes("--add-label ready-for-agent"),
-    ),
-    r.ghCalls.join("\n"),
-  );
-  assert.equal(r.built, false);
-});
-
-test("a claim edit that failed partway takes ready-for-agent off before the Hand-back puts it back", async () => {
-  const s = setup({ "composer.json": composerJson });
-  writeFileSync(join(s.fake, "fail-once"), "issue edit");
-  writeFileSync(
-    join(s.fake, "issue"),
-    JSON.stringify({
-      labels: [{ name: "ready-for-agent" }],
-      assignees: [{ login: "me" }],
-    }),
-  );
-  await logged(() => s.work());
-  const edits = s
-    .faked("gh-calls")
-    .trim()
-    .split("\n")
-    .filter((c) => c.startsWith("issue edit"))
-    .slice(1);
-  assert.deepEqual(edits, [
-    "issue edit 7 --repo acme/widget-api --remove-label ready-for-agent",
-    "issue edit 7 --repo acme/widget-api --remove-assignee @me --remove-label agent:working --add-label ready-for-agent",
-  ]);
-});
-
-test("a partial claim that can't take ready-for-agent off says to delete its claim comment before a rerun", async () => {
-  const alert =
-    /claim comment 101 wins every later tie: delete it before a rerun\./;
-  // The Hand-back's edit fails too, then succeeds: the dev's line carries the alert either way.
-  for (const failing of [
-    ["fail-cmd", "issue edit"],
-    ["fail-edits", "2"],
-  ]) {
-    const s = setup({ "composer.json": composerJson });
-    writeFileSync(join(s.fake, failing[0]), failing[1]);
-    let result: ResultEvent | undefined;
-    await logged(async () => (result = await s.work()));
-    const reason = result?.outcome === "failed" ? result.reason : "";
-    assert.match(reason, alert, failing[0]);
-    assert.equal(reason.match(new RegExp(alert, "g"))?.length, 1, failing[0]);
-    if (failing[0] === "fail-edits") {
-      assert.match(reason, /#7 handed back;/);
-      assert.match(s.faked("comment"), alert);
-    }
-  }
-});
-
-const READY = { event: "labeled", label: { name: "ready-for-agent" } };
-
-test("a run whose issue was handed back while it claimed it unassigns itself, deletes its claim comment and is refused", async () => {
-  const s = setup({ "composer.json": composerJson });
-  // Another run's Hand-back put ready-for-agent back after this run's claim comment (101).
-  timeline(s.fake, READY, 150);
-  const r = await refused(undefined, s);
-  assert.equal(r.stop, "claim refused");
-  assert.ok(
-    r.out.log.includes(
-      "#7 not claimed: #7 was handed back while this run was claiming it",
-    ),
-    r.out.log.join("\n"),
+    second!.out.log.join("\n"),
   );
   assert.deepEqual(
-    r.ghCalls.filter(
-      (c) => c.startsWith("issue edit") || c.startsWith("api -X"),
+    second!.ghCalls.filter((c) =>
+      /^(issue (edit|comment)|api -X DELETE)/.test(c),
     ),
-    [
-      CLAIM_EDIT,
-      "api -X DELETE repos/acme/widget-api/issues/7/assignees -f assignees[]=me",
-      "api -X DELETE repos/acme/widget-api/issues/comments/101",
-    ],
+    [],
   );
-  assert.equal(r.built, false);
+  assert.equal(second!.built, false);
+  assert.equal(second!.ran, false);
 });
 
-test("a run whose issue was handed back and claimed again under its own login leaves the assignee alone", async () => {
+test("a Claim that can't be dropped only warns, names --clear-claim, and the run keeps its outcome", async () => {
   const s = setup({ "composer.json": composerJson });
-  timeline(s.fake, READY, 150);
-  timeline(s.fake, claimComment(160, "me"), 160);
-  const r = await refused(undefined, s);
+  openPr(s, "agent/issue-7");
+  writeFileSync(join(s.fake, "fail-cmd"), "api -X DELETE");
+  let result: ResultEvent | undefined;
+  const out = await logged(async () => (result = await s.work()));
+  assert.equal(result!.outcome, "pr_opened");
+  assert.equal(exitCode(result!), 0);
   assert.ok(
-    r.out.log.includes(
-      "#7 not claimed: another run claimed #7 first (claim comment 160 by me)",
+    out.error.includes(
+      `warning: can't drop the Claim on #7: fake gh failed. Once this run has ended, clear it: ${CLEAR}`,
     ),
-    r.out.log.join("\n"),
+    out.error.join("\n"),
   );
-  assert.deepEqual(
-    r.ghCalls.filter(
-      (c) => c.startsWith("issue edit") || c.startsWith("api -X"),
-    ),
-    [CLAIM_EDIT, "api -X DELETE repos/acme/widget-api/issues/comments/101"],
-  );
-});
-
-test("a run that wins the tie on an issue a Hand-back partly undid makes its claim edit again before it builds", async () => {
-  const s = setup({ "composer.json": composerJson });
-  writeFileSync(
-    join(s.fake, "issue"),
-    JSON.stringify({ labels: [], assignees: [] }),
-  );
-  let ghAtRun: string[] = [];
-  s.box.create = () => {
-    ghAtRun = s.faked("gh-calls").trim().split("\n");
-  };
-  const out = await logged(() => s.work());
-  assert.deepEqual(
-    ghAtRun.filter((c) => c.startsWith("issue edit")),
-    [CLAIM_EDIT, CLAIM_EDIT],
-  );
-  assert.ok(out.log.includes("claimed #7"), out.log.join("\n"));
-});
-
-test("a claim comment from before the issue last got ready-for-agent doesn't count", async () => {
-  const s = setup({ "composer.json": composerJson });
-  timeline(s.fake, claimComment(50, "rival"), 50);
-  timeline(
-    s.fake,
-    { event: "labeled", label: { name: "ready-for-agent" } },
-    60,
-  );
-  const out = await logged(() => s.work());
-  assert.ok(out.log.includes("claimed #7"), out.log.join("\n"));
-  assert.equal(s.runs.length, 1);
-});
-
-test("a claim read-back that fails once is retried", async () => {
-  const s = setup({ "composer.json": composerJson });
-  writeFileSync(
-    join(s.fake, "fail-once"),
-    "api repos/acme/widget-api/issues/7/timeline",
-  );
-  const out = await logged(() => s.work());
-  assert.ok(out.log.includes("claimed #7"), out.log.join("\n"));
-  assert.equal(s.runs.length, 1);
-});
-
-test("a claim read-back that fails twice is a refusal with no Hand-back or cleanup", async () => {
-  const s = setup({ "composer.json": composerJson });
-  writeFileSync(
-    join(s.fake, "fail-cmd"),
-    "api repos/acme/widget-api/issues/7/timeline",
-  );
-  const r = await refused(undefined, s);
-  assert.equal(r.stop, "claim refused");
-  assert.ok(
-    r.out.log.includes(
-      "#7 not claimed: can't read back the claim comments on #7: fake gh failed",
-    ),
-    r.out.log.join("\n"),
-  );
-  // Only the claim edit: whoever won keeps the issue, and this run's comment stays, as it may be the winner's.
-  assert.deepEqual(
-    r.ghCalls.filter(
-      (c) => c.startsWith("issue edit") || c.startsWith("api -X"),
-    ),
-    [CLAIM_EDIT],
-  );
-  assert.equal(r.built, false);
-  assert.equal(r.ran, false);
 });
 
 test("a sandbox that never starts after the claim hands the issue back", async () => {
@@ -1963,7 +1707,7 @@ test("a failed comment on an issue that wasn't handed back doesn't claim it was"
   });
   assert.match(
     r.stop,
-    /#7 left as is \(no agent:working label\), but commenting on it failed/,
+    /#7 left as is \(labeled ready-for-human\), but commenting on it failed/,
   );
 });
 
@@ -2413,16 +2157,15 @@ test("a run that stops without a signal but with its PR open opened a PR, and th
   assert.equal(r.result.outcome, "pr_opened");
 });
 
-test("a run that stops without finishing after losing agent:working to a human leaves the issue as is and still fails", async () => {
+test("a run that stops without finishing on an issue that lost agent:working is still handed back", async () => {
   const r = await runReturned({ issue: { labels: [] } });
   assert.deepEqual(
     r.ghCalls.filter((c) => c.startsWith("issue edit")),
-    [],
+    [HAND_BACK],
   );
-  assert.equal(r.result.outcome, "failed");
   assert.match(
     r.result.outcome === "failed" ? r.result.reason : "",
-    /#7 left as is \(no agent:working label\)/,
+    /#7 handed back/,
   );
 });
 
@@ -2479,30 +2222,35 @@ test("a failed label lookup fails the run with gh's error, never a guessed statu
   }
 });
 
-test("the Claim Gate and the claim run on the host before the image build, then the claim is printed", async () => {
+test("the Claim Gate, the Claim and the claim edit run on the host before the image build, then the claim is printed", async () => {
   const s = setup({ "composer.json": composerJson });
   let ghAtRun: string[] = [];
   s.box.create = () => {
     ghAtRun = s.faked("gh-calls").trim().split("\n");
   };
   const out = await logged(() => s.work());
+  const head = execFileSync(
+    "git",
+    ["-C", s.clone, "rev-parse", "origin/main"],
+    {
+      encoding: "utf8",
+    },
+  ).trim();
+  const gate = ghAtRun.find((c) => c.startsWith("issue view"))!;
+  assert.match(
+    gate,
+    /^issue view 7 --repo acme\/widget-api --json labels,assignees --jq /,
+  );
+  // The Claim before the first edit, at the default branch's head, and the gate read again between them.
   assert.deepEqual(
     ghAtRun.filter((c) => !c.startsWith("pr list")),
     [
-      "issue view 7 --repo acme/widget-api --json labels,assignees --jq " +
-        ghAtRun.find((c) => c.startsWith("issue view"))!.split(" --jq ")[1],
+      gate,
       "label create agent:working --repo acme/widget-api --color FBCA04 --description An agent is working on this issue --force",
-      "issue edit 7 --repo acme/widget-api --add-assignee @me --add-label agent:working --remove-label ready-for-agent",
-      "issue comment 7 --repo acme/widget-api --body-file -",
-      "api repos/acme/widget-api/issues/7/timeline --paginate --jq " +
-        ghAtRun.find((c) => c.startsWith("api repos/"))!.split(" --jq ")[1],
-      "issue view 7 --repo acme/widget-api --json labels,assignees",
+      `api -X POST repos/acme/widget-api/git/refs -f ref=refs/claims/issue-7 -f sha=${head}`,
+      gate,
+      CLAIM_EDIT,
     ],
-  );
-  assert.ok(
-    JSON.parse(s.faked("timeline/101")).body.startsWith(
-      `${DEFAULT_SIGNATURE}\n\n<!-- factory-claim `,
-    ),
   );
   const lines = out.log.filter(
     (l) => !l.startsWith("detected") && !l.startsWith("using"),
@@ -2515,6 +2263,52 @@ test("the Claim Gate and the claim run on the host before the image build, then 
   assert.deepEqual(s.created[0].hooks, {
     sandbox: { onSandboxReady: [{ command: "gh auth setup-git" }] },
   });
+});
+
+test("dropping the Claim is the last gh call of a run that opened a PR, of a blocked run, and of a direct run that failed, after its Hand-back", async () => {
+  const opened = await runReturned({
+    prs: [
+      {
+        number: 9,
+        url: "https://github.com/acme/widget-api/pull/9",
+        state: "OPEN",
+      },
+    ],
+  });
+  assert.equal(opened.result.outcome, "pr_opened");
+  assert.equal(opened.ghCalls.at(-1), DROP);
+  const blocked = await runReturned({
+    signal: "<promise>COMPLETE</promise>",
+    issue: { labels: [{ name: "ready-for-human" }] },
+  });
+  assert.equal(blocked.result.outcome, "blocked");
+  assert.equal(blocked.ghCalls.at(-1), DROP);
+  for (const ghFail of [undefined, "issue edit", "issue comment"]) {
+    const failed = await runFailed({ ghFail });
+    assert.deepEqual(
+      failed.ghCalls.filter(
+        (c) => c.startsWith("issue edit") || c.startsWith("issue comment"),
+      ),
+      ghFail === "issue edit"
+        ? [HAND_BACK]
+        : [HAND_BACK, "issue comment 7 --repo acme/widget-api --body-file -"],
+      `${ghFail}`,
+    );
+    assert.equal(failed.ghCalls.at(-1), DROP, `${ghFail}`);
+    assert.equal(failed.held, false, `${ghFail}`);
+  }
+});
+
+test("--events: a run that failed past the claim makes no Hand-back and keeps the Claim", async () => {
+  const r = await runFailed({ events: true });
+  assert.deepEqual(
+    r.ghCalls.filter(
+      (c) => !c.startsWith("pr list") && !c.startsWith("issue view"),
+    ),
+    [],
+  );
+  assert.equal(r.comment, undefined);
+  assert.equal(r.held, true);
 });
 
 test("--events: a usage limit leaves the issue alone, exits 75, and the failed result carries resets and the kept work", async () => {
@@ -2681,6 +2475,58 @@ test("--events: a start while a sync holds the Drain is a retryable failed resul
   assert.doesNotMatch(s.faked("trace"), /^call /m);
 });
 
+/** `--clear-claim` on #7 as the Launcher starts it: main in the factory root, with only the Target Repo's token and `env`. */
+const clearClaimOn = (
+  s: ReturnType<typeof setup>,
+  env: Record<string, string> = {},
+) =>
+  spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL("../src/main.ts", import.meta.url)),
+      "acme/widget-api",
+      "7",
+      "--clear-claim",
+    ],
+    {
+      encoding: "utf8",
+      cwd: s.root,
+      env: { PATH: s.env.PATH, FAKE_DIR: s.fake, GH_TOKEN: "g", ...env },
+    },
+  );
+
+test("--clear-claim deletes the Claim with one gh call and nothing else, and runs while a sync holds the Drain", async (t) => {
+  const s = setup({ "composer.json": composerJson });
+  mkdirSync(join(s.fake, "refs/claims/issue-7"), { recursive: true });
+  mkdirSync(join(s.root, ".drain"));
+  writeFileSync(join(s.root, ".drain/drain.lock"), "1\n");
+  await hold(t, join(s.root, ".drain/drain.lock"), "-x");
+  const run = clearClaimOn(s);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout + run.stderr, "");
+  assert.equal(s.held(), false);
+  // No clone, gate, edit or comment: the trace has every gh and git call.
+  assert.deepEqual(s.faked("trace").trim().split("\n"), [`call gh ${DROP}`]);
+  assert.ok(!existsSync(join(s.root, ".repos")));
+});
+
+test("--clear-claim exits 0 when there is no Claim, and 1 with the reason on stderr when it can't delete it", () => {
+  const s = setup({ "composer.json": composerJson });
+  const missing = clearClaimOn(s);
+  assert.equal(missing.status, 0, missing.stderr);
+  assert.equal(missing.stdout + missing.stderr, "");
+  const failed = clearClaimOn(s, { FAKE_GH_FAIL: "1" });
+  assert.equal(failed.status, 1);
+  assert.equal(failed.stdout, "");
+  assert.equal(failed.stderr, "fake gh failed\n");
+  const noToken = clearClaimOn(s, { GH_TOKEN: "" });
+  assert.equal(noToken.status, 1);
+  assert.match(
+    noToken.stderr,
+    /needs GH_TOKEN_ACME__WIDGET_API \(or GH_TOKEN\)\n$/,
+  );
+});
+
 test("a run that can't get the repo lock within FACTORY_CLONE_TIMEOUT stops before it clones or fetches", async () => {
   const s = setup(
     { "composer.json": composerJson },
@@ -2804,9 +2650,10 @@ test("--events: every subprocess call and each Step of the agent run come right 
     "composer.json": composerJson,
   });
   s.deps.events = true;
+  // A PR, so the first run drops the Claim and the second takes it again.
+  openPr(s, "agent/issue-7");
   await onPath(s.bin, async () => {
     await s.work();
-    s.relabel();
     await s.work();
   });
   const calls = assertLeased(s.faked("trace"));
@@ -2817,6 +2664,8 @@ test("--events: every subprocess call and each Step of the agent run come right 
     /^call git .* ls-tree /,
     /^call git .* checkout /,
     /^call gh issue edit /,
+    /^call gh api -X POST /,
+    /^call gh api -X DELETE /,
     /^call devcontainer build /,
     /^call docker build /,
     /^call createSandbox$/,

@@ -53,7 +53,7 @@ export type RunPlan = {
     /** One dependency install per detected Stack, run once the sandbox is up. */
     installCommands: string[];
 
-    /** jq program for the Claim Gate: passes only if the issue is ready-for-agent and unassigned. */
+    /** jq program for the Claim Gate: passes only if the issue is ready-for-agent, not ready-for-human, and unassigned. */
     claimGate: string;
   };
 };
@@ -142,7 +142,7 @@ export function planRun(
       record: RUN_RECORD,
       installFailed: INSTALL_FAILED,
       installCommands: detected.flatMap((d) => d.install ?? []),
-      claimGate: `if ([.labels[].name] | index("${LABELS.ready}")) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ${LABELS.ready}, or is already assigned") end`,
+      claimGate: `if ([.labels[].name] | index("${LABELS.ready}")) and ([.labels[].name] | index("${LABELS.human}") | not) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ${LABELS.ready}, is labeled ${LABELS.human}, or is already assigned") end`,
     },
   };
 }

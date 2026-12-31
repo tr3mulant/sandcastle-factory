@@ -5,9 +5,14 @@ import { DRAIN_LOCK, stateLock } from "../src/drain.ts";
 import { agentLog, buildLog, factoryLog } from "../src/logs.ts";
 import { parsePackageList } from "../src/package-list.ts";
 import { planRun } from "../src/run-plan.ts";
-import { branchName, LABELS, lockPath, STATE_VERSION } from "../src/state.ts";
+import {
+  branchName,
+  claimRef,
+  LABELS,
+  lockPath,
+  STATE_VERSION,
+} from "../src/state.ts";
 import { parseTarget } from "../src/target.ts";
-import { CLAIM_MARKER, CLAIMS } from "../src/work.ts";
 
 // Every shape two Factory Versions share (ADR 0002), built from the code itself.
 const SNAPSHOT = "test/state-version.snapshot.json";
@@ -38,7 +43,7 @@ function shapes() {
   return {
     target: { tag, clonePath: target.clonePath },
     lockPath: lockPath(tag),
-    claim: { marker: CLAIM_MARKER, timeline: CLAIMS },
+    claimRef: claimRef(issue),
     labels: LABELS,
     branch: branchName(issue),
     run: {
