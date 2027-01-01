@@ -15,6 +15,7 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -158,18 +159,13 @@ exit 0
   };
 }
 
-/** The runs live on version v, counted as sync.sh's cap message counts them. */
-function locks(root: string, v: string) {
+/** Whether a run is live on version v, asked as sync.sh asks: an exclusive lock on its marker is refused. */
+function live(root: string, v: string) {
   const marker = join(root, v, ".ready");
-  if (!existsSync(marker)) return 0;
-  const id = execFileSync("stat", ["-c", "%Hd:%Ld %i", marker], {
-    encoding: "utf8",
-  }).trim();
-  return execFileSync("lslocks", ["-rn", "-o", "MAJ:MIN,INODE"], {
-    encoding: "utf8",
-  })
-    .split("\n")
-    .filter((l) => l === id).length;
+  return (
+    existsSync(marker) &&
+    spawnSync("flock", ["-xn", marker, "true"]).status !== 0
+  );
 }
 
 async function until(done: () => boolean, what: string) {
@@ -213,8 +209,11 @@ test("a sync killed during the install leaves current alone, and the next sync r
   f.flag("hang", true);
   const killed = f.syncInBackground();
   const exited = new Promise((done) => killed.on("exit", done));
-  await until(() => f.exists("installing"), "the install to start");
-  process.kill(-killed.pid!, "SIGKILL");
+  try {
+    await until(() => f.exists("installing"), "the install to start");
+  } finally {
+    process.kill(-killed.pid!, "SIGKILL");
+  }
   await exited;
   assert.equal(f.current(), f.first);
   assert.ok(existsSync(join(f.root, next)) && !f.marked(next));
@@ -223,6 +222,9 @@ test("a sync killed during the install leaves current alone, and the next sync r
   const r = f.sync();
   assert.equal(r.status, 0, r.stderr);
   assert.equal(f.current(), next);
+  // The switch replaced the link: nothing followed the old current into its version folder.
+  assert.ok(!existsSync(join(f.root, ".current.tmp")));
+  assert.ok(!existsSync(join(f.root, f.first, ".current.tmp")));
   assert.ok(f.marked(next));
 });
 
@@ -243,6 +245,33 @@ test("a second sync while one runs is refused", async () => {
   }
 });
 
+test("a host without flock(1) fails the sync with the tool to install, not as a running sync", () => {
+  const f = factory();
+  // Every tool sync.sh calls before its lock, and no flock.
+  const bin = mkdtempSync(join(tmpdir(), "no-flock-"));
+  for (const tool of ["dirname", "uname", "mkdir"]) {
+    const path = execFileSync("sh", ["-c", 'command -v "$1"', "sh", tool], {
+      encoding: "utf8",
+    }).trim();
+    symlinkSync(path, join(bin, tool));
+  }
+  const r = spawnSync("/bin/sh", ["sync.sh"], {
+    cwd: f.root,
+    env: { PATH: bin },
+    encoding: "utf8",
+  });
+  assert.deepEqual(
+    { status: r.status, stderr: r.stderr },
+    {
+      status: 1,
+      stderr:
+        process.platform === "darwin"
+          ? "flock(1) not found: run brew install flock, the factory needs it for its locks\n"
+          : "flock(1) not found: install util-linux, the factory needs it for its locks\n",
+    },
+  );
+});
+
 test("a sync that can't fast-forward the root fails before it builds", () => {
   const f = factory();
   writeFileSync(join(f.root, "local"), "");
@@ -255,7 +284,7 @@ test("a sync that can't fast-forward the root fails before it builds", () => {
   assert.deepEqual(f.calls(), []);
 });
 
-test("the cap refuses a third Factory Version, naming the older one and its live runs", async (t) => {
+test("the cap refuses a third Factory Version, naming the older one", async (t) => {
   const f = factory();
   t.after(f.stopRuns);
   assert.equal(f.sync().status, 0);
@@ -269,7 +298,7 @@ test("the cap refuses a third Factory Version, naming the older one and its live
   assert.equal(r.status, 1);
   assert.equal(
     r.stderr,
-    `two Factory Versions already have live runs: ${f.first} has 2; sync again when they end\n`,
+    `two Factory Versions already have live runs, the older one ${f.first}; sync again when they end\n`,
   );
   assert.equal(f.current(), second);
   assert.ok(!existsSync(join(f.root, third)));
@@ -303,7 +332,7 @@ test("cleanup removes each idle old version with its images, and leaves one with
   assert.ok(f.marked(second), "the live version keeps its marker");
 
   run.kill();
-  await until(() => locks(f.root, second) === 0, "the run to end");
+  await until(() => !live(f.root, second), "the run to end");
   f.flag("docker-fails", true);
   const failed = f.sync();
   assert.equal(failed.status, 0);
@@ -335,7 +364,7 @@ test("a sync to another State Version waits for the old runs, refuses new ones m
   const next = f.push(2);
   const s = backgroundSync(f);
   t.after(() => s.sync.kill("SIGKILL"));
-  const waiting = `draining: waiting for 1 run on State Version 1 to end before ${next} (State Version 2) becomes current. New runs are refused until then; kill this sync to cancel\n`;
+  const waiting = `draining: waiting for the live runs on State Version 1 to end before ${next} (State Version 2) becomes current. New runs are refused until then; kill this sync to cancel\n`;
   await until(() => s.stderr() === waiting, "the sync to wait");
 
   assert.deepEqual(f.refusedLaunch(), {
@@ -344,7 +373,7 @@ test("a sync to another State Version waits for the old runs, refuses new ones m
       type: "result",
       outcome: "failed",
       reason:
-        "the factory is updating: a sync waits for 1 run on State Version 1 to end; start this run again when the sync ends",
+        "the factory is updating: a sync waits for the live runs on State Version 1 to end; start this run again when the sync ends",
       retryable: true,
     },
   });
@@ -402,6 +431,7 @@ test("killing a waiting sync ends the Drain: a new run starts on the old version
   await f.launch();
   f.push(2);
   const s = backgroundSync(f);
+  t.after(() => s.sync.kill("SIGKILL"));
   await until(() => s.stderr().startsWith("draining:"), "the sync to wait");
   // Only the sh process: its blocking flock child lives on and must not keep the Drain held.
   process.kill(s.sync.pid!, "SIGKILL");

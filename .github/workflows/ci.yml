@@ -7,7 +7,12 @@ on:
 
 jobs:
   ci:
-    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -17,11 +22,14 @@ jobs:
       - run: npm ci
         id: install
       - run: npm run typecheck
+        if: ${{ runner.os == 'Linux' }}
       - run: npm run format:check
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' }}
       - run: npm run lint
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' }}
       - run: npm run lint:sh
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' }}
+      - run: brew install flock
+        if: ${{ runner.os == 'macOS' }}
       - run: npm test
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

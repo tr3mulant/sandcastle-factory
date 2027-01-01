@@ -10,7 +10,6 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -167,7 +166,7 @@ test("a run stays on the Factory Version it started on after current moves; a la
   );
 });
 
-test("a Launcher that waited while cleanup removed its version reads current again", async () => {
+test("a Launcher that waited while cleanup removed its version reads current again", async (t) => {
   const root = makeRoot();
   stubVersion(root, "a1");
   stubVersion(root, "b2");
@@ -186,20 +185,28 @@ test("a Launcher that waited while cleanup removed its version reads current aga
     ],
     { stdio: "inherit" },
   );
+  t.after(() => cleanup.kill());
   await until(() => existsSync(join(root, "held")), "cleanup to lock");
+  // Stands in for flock on the Launcher's PATH: it records that the Launcher reached its lock,
+  // then becomes the real flock (PATH without this folder).
+  const bin = join(root, "bin");
+  write(
+    join(bin, "flock"),
+    `#!/bin/sh\n: > "${root}/waiting"\nPATH=\${PATH#*:} exec flock "$@"\n`,
+    0o755,
+  );
   const launcher = spawn("sh", ["launcher.sh", "issue"], {
     cwd: root,
     stdio: "inherit",
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
   });
+  t.after(() => launcher.kill());
   const exited = new Promise<number | null>((done) =>
     launcher.on("exit", done),
   );
-  // /proc/locks lists a waiter as "->": the Launcher has read current and waits on a1's lock.
-  const waiter = new RegExp(`-> FLOCK .*:${statSync(marker).ino} `);
-  await until(
-    () => waiter.test(readFileSync("/proc/locks", "utf8")),
-    "the Launcher to wait",
-  );
+  // The Launcher reads current before it calls flock, and the cleanup's lock keeps that flock
+  // waiting: once flock is called, the Launcher has read current and waits on a1's lock.
+  await until(() => existsSync(join(root, "waiting")), "the Launcher to wait");
   moveCurrent(root, "b2");
   writeFileSync(join(root, "release"), "");
   assert.equal(await exited, 0);
@@ -207,7 +214,6 @@ test("a Launcher that waited while cleanup removed its version reads current aga
     readFileSync(join(root, "ran"), "utf8"),
     "b2 --env-file=.env versions/b2/src/main.ts issue\n",
   );
-  cleanup.kill();
 });
 
 test("the Launcher fails with a hint when there is no version to run, instead of retrying forever", () => {
@@ -228,6 +234,34 @@ test("the Launcher fails with a hint when there is no version to run, instead of
       status: 1,
       stderr:
         "current points at versions/gone, which has no .ready marker: run npm run sync\n",
+    },
+  );
+});
+
+test("the Launcher fails with the tool to install on a host without flock(1)", () => {
+  const root = makeRoot();
+  // Every tool launcher.sh calls before its lock, and no flock.
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  for (const tool of ["dirname", "uname", "readlink"]) {
+    const path = execFileSync("sh", ["-c", 'command -v "$1"', "sh", tool], {
+      encoding: "utf8",
+    }).trim();
+    symlinkSync(path, join(bin, tool));
+  }
+  const r = spawnSync("/bin/sh", ["launcher.sh"], {
+    cwd: root,
+    env: { PATH: bin },
+    encoding: "utf8",
+  });
+  assert.deepEqual(
+    { status: r.status, stderr: r.stderr },
+    {
+      status: 1,
+      stderr:
+        process.platform === "darwin"
+          ? "flock(1) not found: run brew install flock, the factory needs it for its locks\n"
+          : "flock(1) not found: install util-linux, the factory needs it for its locks\n",
     },
   );
 });
