@@ -186,21 +186,25 @@ test("a Launcher that waited while cleanup removed its version reads current aga
     { stdio: "inherit" },
   );
   await until(() => existsSync(join(root, "held")), "cleanup to lock");
+  // Stands in for flock on the Launcher's PATH: it records that the Launcher reached its lock,
+  // then becomes the real flock (PATH without this folder).
+  const bin = join(root, "bin");
+  write(
+    join(bin, "flock"),
+    `#!/bin/sh\n: > "${root}/waiting"\nPATH=\${PATH#*:} exec flock "$@"\n`,
+    0o755,
+  );
   const launcher = spawn("sh", ["launcher.sh", "issue"], {
     cwd: root,
     stdio: "inherit",
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
   });
   const exited = new Promise<number | null>((done) =>
     launcher.on("exit", done),
   );
-  // The Launcher reads current before it starts flock, and the cleanup's lock keeps that flock
-  // waiting: a flock child means the Launcher has read current and waits on a1's lock.
-  await until(
-    () =>
-      spawnSync("pgrep", ["-x", "flock", "-P", String(launcher.pid)]).status ===
-      0,
-    "the Launcher to wait",
-  );
+  // The Launcher reads current before it calls flock, and the cleanup's lock keeps that flock
+  // waiting: once flock is called, the Launcher has read current and waits on a1's lock.
+  await until(() => existsSync(join(root, "waiting")), "the Launcher to wait");
   moveCurrent(root, "b2");
   writeFileSync(join(root, "release"), "");
   assert.equal(await exited, 0);
