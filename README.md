@@ -4,7 +4,7 @@ Runs a coding agent on GitHub issues, one sandboxed Docker container per task, u
 
 ## First run
 
-The factory is meant to run on Linux, macOS, and Windows through WSL. Every host needs `flock(1)` for the factory's locks: util-linux has it, and on macOS `brew install flock` installs it. Today it runs on Linux and WSL only: switching `current` needs GNU `mv -T` (#138), and macOS does not ship it. CI runs the test suite on Ubuntu and macOS, and the macOS job fails until that changes. A green macOS job will mean the suite passes with macOS's `sh`, bash 3.2 and BSD tools, and nothing more. CI makes no real run on macOS, because a real run needs Docker.
+The factory is meant to run on Linux, macOS, and Windows through WSL. Every host needs `flock(1)` for the factory's locks: util-linux has it, and on macOS `brew install flock` installs it. CI runs the test suite on Ubuntu and macOS. A green macOS job means the suite passes with macOS's `sh`, bash 3.2 and BSD tools, and nothing more. CI makes no real run on macOS, because a real run needs Docker.
 
 ```
 git clone https://github.com/tr3mulant/sandcastle-factory.git

@@ -76,7 +76,7 @@
       fi
       drain=$new
     fi
-    ln -sfn "$v" .current.tmp && mv -T .current.tmp current || exit
+    ln -sfn "$v" .current.tmp && node -e 'require("fs").renameSync(".current.tmp","current")' || exit
     current=$v
   fi
 

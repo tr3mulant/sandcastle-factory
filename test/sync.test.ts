@@ -222,6 +222,9 @@ test("a sync killed during the install leaves current alone, and the next sync r
   const r = f.sync();
   assert.equal(r.status, 0, r.stderr);
   assert.equal(f.current(), next);
+  // The switch replaced the link: nothing followed the old current into its version folder.
+  assert.ok(!existsSync(join(f.root, ".current.tmp")));
+  assert.ok(!existsSync(join(f.root, f.first, ".current.tmp")));
   assert.ok(f.marked(next));
 });
 
