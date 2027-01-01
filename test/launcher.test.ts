@@ -166,7 +166,7 @@ test("a run stays on the Factory Version it started on after current moves; a la
   );
 });
 
-test("a Launcher that waited while cleanup removed its version reads current again", async () => {
+test("a Launcher that waited while cleanup removed its version reads current again", async (t) => {
   const root = makeRoot();
   stubVersion(root, "a1");
   stubVersion(root, "b2");
@@ -185,6 +185,7 @@ test("a Launcher that waited while cleanup removed its version reads current aga
     ],
     { stdio: "inherit" },
   );
+  t.after(() => cleanup.kill());
   await until(() => existsSync(join(root, "held")), "cleanup to lock");
   // Stands in for flock on the Launcher's PATH: it records that the Launcher reached its lock,
   // then becomes the real flock (PATH without this folder).
@@ -199,6 +200,7 @@ test("a Launcher that waited while cleanup removed its version reads current aga
     stdio: "inherit",
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
   });
+  t.after(() => launcher.kill());
   const exited = new Promise<number | null>((done) =>
     launcher.on("exit", done),
   );
@@ -212,7 +214,6 @@ test("a Launcher that waited while cleanup removed its version reads current aga
     readFileSync(join(root, "ran"), "utf8"),
     "b2 --env-file=.env versions/b2/src/main.ts issue\n",
   );
-  cleanup.kill();
 });
 
 test("the Launcher fails with a hint when there is no version to run, instead of retrying forever", () => {

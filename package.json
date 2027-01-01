@@ -6,7 +6,7 @@
     "work": "sh launcher.sh",
     "sync": "sh sync.sh",
     "work:sync": "npm run sync && npm run work --",
-    "test": "node --test test/",
+    "test": "node --test --test-timeout=60000 --test-force-exit --test-isolation=none test/",
     "typecheck": "tsc",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
