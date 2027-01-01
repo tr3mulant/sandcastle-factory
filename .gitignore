@@ -14,3 +14,5 @@ node_modules/
 !/.prettierignore
 !/.oxlintrc.json
 !/.git-blame-ignore-revs
+# Rejected requests, read by triage.
+!/.out-of-scope/
