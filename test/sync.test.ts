@@ -159,18 +159,13 @@ exit 0
   };
 }
 
-/** The runs live on version v: the shared holders of its marker. */
-function locks(root: string, v: string) {
+/** Whether a run is live on version v, asked as sync.sh asks: an exclusive lock on its marker is refused. */
+function live(root: string, v: string) {
   const marker = join(root, v, ".ready");
-  if (!existsSync(marker)) return 0;
-  const id = execFileSync("stat", ["-c", "%Hd:%Ld %i", marker], {
-    encoding: "utf8",
-  }).trim();
-  return execFileSync("lslocks", ["-rn", "-o", "MAJ:MIN,INODE"], {
-    encoding: "utf8",
-  })
-    .split("\n")
-    .filter((l) => l === id).length;
+  return (
+    existsSync(marker) &&
+    spawnSync("flock", ["-xn", marker, "true"]).status !== 0
+  );
 }
 
 async function until(done: () => boolean, what: string) {
@@ -331,7 +326,7 @@ test("cleanup removes each idle old version with its images, and leaves one with
   assert.ok(f.marked(second), "the live version keeps its marker");
 
   run.kill();
-  await until(() => locks(f.root, second) === 0, "the run to end");
+  await until(() => !live(f.root, second), "the run to end");
   f.flag("docker-fails", true);
   const failed = f.sync();
   assert.equal(failed.status, 0);

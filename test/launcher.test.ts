@@ -10,7 +10,6 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -194,10 +193,12 @@ test("a Launcher that waited while cleanup removed its version reads current aga
   const exited = new Promise<number | null>((done) =>
     launcher.on("exit", done),
   );
-  // /proc/locks lists a waiter as "->": the Launcher has read current and waits on a1's lock.
-  const waiter = new RegExp(`-> FLOCK .*:${statSync(marker).ino} `);
+  // The Launcher reads current before it starts flock, and the cleanup's lock keeps that flock
+  // waiting: a flock child means the Launcher has read current and waits on a1's lock.
   await until(
-    () => waiter.test(readFileSync("/proc/locks", "utf8")),
+    () =>
+      spawnSync("pgrep", ["-x", "flock", "-P", String(launcher.pid)]).status ===
+      0,
     "the Launcher to wait",
   );
   moveCurrent(root, "b2");
