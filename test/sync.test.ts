@@ -209,8 +209,11 @@ test("a sync killed during the install leaves current alone, and the next sync r
   f.flag("hang", true);
   const killed = f.syncInBackground();
   const exited = new Promise((done) => killed.on("exit", done));
-  await until(() => f.exists("installing"), "the install to start");
-  process.kill(-killed.pid!, "SIGKILL");
+  try {
+    await until(() => f.exists("installing"), "the install to start");
+  } finally {
+    process.kill(-killed.pid!, "SIGKILL");
+  }
   await exited;
   assert.equal(f.current(), f.first);
   assert.ok(existsSync(join(f.root, next)) && !f.marked(next));
@@ -425,6 +428,7 @@ test("killing a waiting sync ends the Drain: a new run starts on the old version
   await f.launch();
   f.push(2);
   const s = backgroundSync(f);
+  t.after(() => s.sync.kill("SIGKILL"));
   await until(() => s.stderr().startsWith("draining:"), "the sync to wait");
   // Only the sh process: its blocking flock child lives on and must not keep the Drain held.
   process.kill(s.sync.pid!, "SIGKILL");
