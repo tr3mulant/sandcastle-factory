@@ -2,7 +2,6 @@ import type { Files, Reader } from "./detect/stack.ts";
 import { detectionBase, STACK_PRIORITY } from "./detection.ts";
 import { buildDockerfile } from "./dockerfile.ts";
 import { parsePackageList } from "./package-list.ts";
-import { LABELS } from "./state.ts";
 import { isStop, type Stop } from "./stop.ts";
 import { parseTarget, type Target } from "./target.ts";
 
@@ -52,9 +51,6 @@ export type RunPlan = {
 
     /** One dependency install per detected Stack, run once the sandbox is up. */
     installCommands: string[];
-
-    /** jq program for the Claim Gate: passes only if the issue is ready-for-agent and unassigned. */
-    claimGate: string;
   };
 };
 
@@ -105,7 +101,7 @@ export function planRun(
 ): RunPlan | Stop {
   const target = parseTarget(args, env);
   if (isStop(target)) return target;
-  const { repo, issue, tag } = target;
+  const { repo, tag } = target;
   const overrides = `.overrides/${tag}`;
   const overridePath = `${overrides}/Dockerfile`;
   // Detection runs under every Base Image: its installs always apply, its stops only when it is the base.
@@ -142,7 +138,6 @@ export function planRun(
       record: RUN_RECORD,
       installFailed: INSTALL_FAILED,
       installCommands: detected.flatMap((d) => d.install ?? []),
-      claimGate: `if ([.labels[].name] | index("${LABELS.ready}")) and (.assignees | length == 0) then "claiming #${issue}" else error("#${issue} is not labeled ${LABELS.ready}, or is already assigned") end`,
     },
   };
 }

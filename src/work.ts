@@ -22,6 +22,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Claim } from "./claim.ts";
 import { DEVCONTAINER_CLI, FACTORY_CONTEXT } from "./dockerfile.ts";
 import { registerRun } from "./drain.ts";
 import {
@@ -35,6 +36,7 @@ import {
   type ResultEvent,
   step,
 } from "./events.ts";
+import { gh, ghReason, newestPr } from "./github.ts";
 import { agentLog, buildLog, pruneLogs } from "./logs.ts";
 import { resetsAt, runFailure, type RunFailure } from "./run-failure.ts";
 import { installScript, mergePackageList, planRun } from "./run-plan.ts";
@@ -64,7 +66,7 @@ export type Deps = {
   /** The folder of every log the run writes: .logs/ in the factory checkout. main points the factory log at it too. */
   logs: string;
 
-  /** --events mode: the Frontend is the only one that hands the issue back, so the factory never does. */
+  /** --events mode: the Frontend hands a failed run's issue back and clears its Claim, so the factory does neither. */
   events?: boolean;
 };
 
@@ -90,26 +92,6 @@ const PROMPT = fileURLToPath(
 );
 /** What the prompt tells the agent to print when it's done; it ends Sandcastle's loop. */
 const COMPLETION_SIGNAL = "<promise>COMPLETE</promise>";
-
-/** A claim comment on the issue: its comment ID, the run ID in its marker line, and who posted it. */
-type Claim = { id: number; run: string; login: string };
-
-/** Starts a claim comment's marker line; the run ID and ` -->` follow. */
-export const CLAIM_MARKER = "<!-- factory-claim ";
-
-/**
- * The issue timeline's --jq, run on each page: one JSON line per ready-for-agent label (`{}`) and
- * per claim comment (a Claim), in order, so the output stays small.
- */
-export const CLAIMS = [
-  `.[]`,
-  `| if .event == "labeled" and .label.name == "${LABELS.ready}" then {}`,
-  `elif .event == "commented" then`,
-  `(.body // "" | split("\\n")[] | capture("^${CLAIM_MARKER}(?<run>[0-9a-f-]+) -->$")) as {$run}`,
-  `| {id, run: $run, login: .user.login}`,
-  `else empty end`,
-  `| tojson`,
-].join(" ");
 
 /**
  * True when every commit on `branch` is in the PR's head, so deleting the branch loses nothing.
@@ -150,64 +132,6 @@ function envLimit(
     timeout: Number(value),
     within: Number(value) + fallback.within - fallback.timeout,
   };
-}
-
-/** Runs gh and returns its stdout; throws with gh's stderr in the message. */
-function gh(
-  env: Record<string, string | undefined>,
-  args: string[],
-  input?: string,
-) {
-  return execFileSync("gh", args, {
-    encoding: "utf8",
-    stdio: "pipe",
-    env,
-    input,
-    timeout: lease(LIMITS.gh),
-  });
-}
-
-/** gh's error for a person: its stderr, else the error's message. */
-function ghReason(error: unknown) {
-  const { stderr, message } = error as { stderr?: string; message: string };
-  return (stderr || message).trim();
-}
-
-/** The newest PR from `branch` of the Target Repo itself; throws if gh fails. */
-function newestPr(
-  repo: string,
-  branch: string,
-  env: Record<string, string | undefined>,
-) {
-  const owner = repo.split("/")[0]!.toLowerCase();
-  // --head matches the branch name in forks too, so keep only PRs from the Target Repo itself.
-  // ponytail: looks at the newest 20 PRs for the name; enough unless forks reuse it heavily
-  const json = gh(env, [
-    "pr",
-    "list",
-    "--repo",
-    repo,
-    "--head",
-    branch,
-    "--state",
-    "all",
-    "--limit",
-    "20",
-    "--json",
-    "number,url,state,headRefOid,headRepositoryOwner",
-  ]);
-  // headRepositoryOwner is null when the PR's fork was deleted.
-  type Pr = {
-    number: number;
-    url: string;
-    state: "OPEN" | "CLOSED" | "MERGED";
-    headRefOid: string;
-    headRepositoryOwner: { login: string } | null;
-  };
-  // gh lists newest first.
-  return (JSON.parse(json) as Pr[]).find(
-    (p) => p.headRepositoryOwner?.login.toLowerCase() === owner,
-  );
 }
 
 /**
@@ -296,106 +220,6 @@ function keptWork(clone: string, branch: string, dirty: boolean) {
     ...(dirty ? ["uncommitted changes kept in Sandcastle's worktree"] : []),
   ].join(", ");
   return { count, kept, any: count !== 0 || dirty };
-}
-
-/**
- * After the run failed or stopped unfinished past the claim: hands the issue back to the Claim
- * Gate and comments why on it. Leaves the issue alone if its PR is open or it lost agent:working
- * (the agent marked itself blocked, or a human took over), unless `partialClaim`: a claim edit that
- * failed partway may never have added agent:working, and no agent ran to remove it. Returns one line for the dev; if a step
- * fails, the line still names the failure and says what to finish by hand. `alert` is the part of the reason
- * the dev must act on before a rerun: the line carries it even when the comment has the reason.
- */
-function handBack(
-  failure: RunFailure,
-  {
-    clone,
-    repo,
-    issue,
-    branch,
-    signature,
-    env,
-    partialClaim,
-    alert,
-  }: {
-    clone: string;
-    repo: string;
-    issue: string;
-    branch: string;
-    signature: string;
-    env: Record<string, string | undefined>;
-    partialClaim: boolean;
-    alert: string;
-  },
-) {
-  const resets = failure.kind === "usage-limit" ? failure.resets : undefined;
-  const heading = failure.agent
-    ? "Agent run failed"
-    : "Run failed after claiming";
-  const lead = resets
-    ? `usage limit hit, resets ${resets}.`
-    : `${heading.toLowerCase()}.`;
-  const rerun = `Rerun${resets ? " after reset" : ""}: npm run work -- ${repo} ${issue}`;
-
-  const { count, kept } = keptWork(clone, branch, failure.dirty);
-
-  let status: string;
-  let next: string;
-  try {
-    const pr = newestPr(repo, branch, env);
-    const { labels } = JSON.parse(
-      gh(env, ["issue", "view", issue, "--repo", repo, "--json", "labels"]),
-    ) as { labels: { name: string }[] };
-    if (pr?.state === "OPEN") {
-      // A finished run keeps agent:working while its PR is open; a rerun would duplicate it.
-      [status, next] = [
-        `left claimed (PR #${pr.number} is open)`,
-        `Review PR #${pr.number}.`,
-      ];
-    } else if (partialClaim || labels.some((l) => l.name === LABELS.working)) {
-      gh(env, [
-        "issue",
-        "edit",
-        issue,
-        "--repo",
-        repo,
-        "--remove-assignee",
-        "@me",
-        "--remove-label",
-        LABELS.working,
-        "--add-label",
-        LABELS.ready,
-      ]);
-      [status, next] = ["handed back", rerun];
-    } else {
-      [status, next] = [
-        `left as is (no ${LABELS.working} label)`,
-        `The Claim Gate takes it again once it is ${LABELS.ready}.`,
-      ];
-    }
-  } catch (error) {
-    // Nor will the comment carry the reason: show it here.
-    return `${lead} Handing #${issue} back failed: ${(error as Error).message.trim()}\n${failure.reason}\nReset it by hand: unassign it, remove ${LABELS.working}, add ${LABELS.ready}. ${rerun}`;
-  }
-
-  try {
-    gh(
-      env,
-      ["issue", "comment", issue, "--repo", repo, "--body-file", "-"],
-      [
-        signature,
-        `## ${heading}`,
-        ...(failure.reason ? ["```text\n" + failure.reason + "\n```"] : []),
-        ...(resets ? [`Usage limit resets ${resets}.`] : []),
-        `#${issue} ${status}; ${kept}.${count ? " The next run continues from them." : ""}`,
-        next,
-      ].join("\n\n"),
-    );
-  } catch (error) {
-    // The comment would have carried the reason: show it here instead.
-    return `${lead} #${issue} ${status}, but commenting on it failed: ${(error as Error).message.trim()}\n${failure.reason}\n${next}`;
-  }
-  return `${lead} #${issue} ${status}; ${kept}. ${next}${alert}`;
 }
 
 function stopOn<T extends object>(result: T | Stop): T {
@@ -619,222 +443,65 @@ export async function work(
       `${devcontainer} is missing: run \`npm ci\` in the factory checkout`,
     );
 
-  // The Claim Gate and the claim, on the host before anything slow, so the caller knows the claim
-  // before an image build or install can fail. The gate refuses unless a human approved the
-  // issue (ready-for-agent) and nobody has claimed it (no assignee); any gh failure refuses too.
+  // The Claim, on the host before anything slow, so the caller knows the claim before an image
+  // build or install can fail.
   // Typed, so the compiler knows the code after a call is unreachable.
   const refuse: (reason: string) => never = (reason) => {
     emit({ type: "claim", issue, claimed: false, reason });
     throw new StopError("claim refused");
   };
+  let head: string;
   try {
-    gh(ghEnv, [
-      "issue",
-      "view",
-      issue,
-      "--repo",
-      repo,
-      "--json",
-      "labels,assignees",
-      "--jq",
-      plan.run.claimGate,
-    ]);
-    gh(ghEnv, [
-      "label",
-      "create",
-      LABELS.working,
-      "--repo",
-      repo,
-      "--color",
-      "FBCA04",
-      "--description",
-      "An agent is working on this issue",
-      "--force",
-    ]);
+    // The default branch's head, just fetched: the Claim's ref points at it.
+    head = execFileSync("git", ["-C", clone, "rev-parse", "origin/HEAD"], {
+      encoding: "utf8",
+      stdio: "pipe",
+      timeout: lease(LIMITS.local),
+    }).trim();
   } catch (error) {
     refuse(ghReason(error));
   }
-  const claimEdit = () =>
-    gh(ghEnv, [
-      "issue",
-      "edit",
-      issue,
-      "--repo",
-      repo,
-      "--add-assignee",
-      "@me",
-      "--add-label",
-      LABELS.working,
-      "--remove-label",
-      LABELS.ready,
-    ]);
-  let partialClaim: string | undefined;
-  try {
-    claimEdit();
-  } catch (error) {
-    // gh may have applied some or all of the edit before failing (a timeout, or one of its API calls).
-    // Refuse only if none of it landed; else it's a failure past the claim, and the Hand-back undoes it
-    // once this run wins the tie: another run's edit may have landed whole.
-    if (!claimLanded()) refuse(ghReason(error));
-    partialClaim = ghReason(error);
-  }
-  // Two runs can both pass the gate and both edits succeed, so a claim comment breaks the tie: of
-  // those since the issue last got ready-for-agent, the lowest ID wins. A run that can't tell
-  // refuses with no Hand-back, which could strip a live winner's claim.
-  const run = randomUUID();
-  try {
-    gh(
-      ghEnv,
-      ["issue", "comment", issue, "--repo", repo, "--body-file", "-"],
-      `${plan.target.signature}\n\n${CLAIM_MARKER}${run} -->\nClaimed by a factory run.`,
-    );
-  } catch (error) {
-    refuse(ghReason(error));
-  }
-  // This run's claim comment, and the winner: undefined when the issue got ready-for-agent again
-  // after our comment (a Hand-back while this run claimed it) and no run has claimed it since.
-  const readClaims = () => {
-    let live: Claim[] = [];
-    let ours: Claim | undefined;
-    for (const line of gh(ghEnv, [
-      "api",
-      `repos/${repo}/issues/${issue}/timeline`,
-      "--paginate",
-      "--jq",
-      CLAIMS,
-    ])
-      .split("\n")
-      .filter(Boolean)) {
-      const event = JSON.parse(line) as Claim | { id?: undefined };
-      if (event.id === undefined) {
-        live = [];
-        continue;
-      }
-      live.push(event);
-      if (event.run === run) ours = event;
-    }
-    // The timeline may lag behind the comment.
-    if (!ours)
-      throw new Error("this run's claim comment isn't in the issue's timeline");
-    return {
-      ours,
-      winner: live.length
-        ? live.reduce((a, b) => (b.id < a.id ? b : a))
-        : undefined,
-    };
-  };
-  let claims: ReturnType<typeof readClaims>;
-  try {
-    claims = readClaims();
-  } catch {
-    try {
-      claims = readClaims();
-    } catch (error) {
-      refuse(
-        `can't read back the claim comments on #${issue}: ${ghReason(error)}`,
-      );
-    }
-  }
-  const { ours, winner } = claims;
-  const cleanUp = (what: string, args: string[]) => {
-    try {
-      gh(ghEnv, args);
-      return true;
-    } catch (error) {
-      emit({
-        type: "message",
-        level: "warning",
-        text: `can't ${what}: ${ghReason(error)}`,
-      });
-      return false;
-    }
-  };
-  if (winner?.run !== run) {
-    // The same login is the winner's assignee too. One call that names the login: gh issue edit
-    // writes back the whole assignee list it read, which could undo a Hand-back's unassign.
-    if (winner?.login !== ours.login)
-      cleanUp(`unassign ${ours.login} from #${issue}`, [
-        "api",
-        "-X",
-        "DELETE",
-        `repos/${repo}/issues/${issue}/assignees`,
-        "-f",
-        `assignees[]=${ours.login}`,
-      ]);
-    cleanUp(`delete claim comment ${ours.id}`, [
-      "api",
-      "-X",
-      "DELETE",
-      `repos/${repo}/issues/comments/${ours.id}`,
-    ]);
-    refuse(
-      winner
-        ? `another run claimed #${issue} first (claim comment ${winner.id} by ${winner.login})`
-        : `#${issue} was handed back while this run was claiming it`,
-    );
-  }
-  if (!partialClaim && !claimIntact(ours.login)) {
-    // A Hand-back that landed during the claim edit undid part of it.
-    try {
-      claimEdit();
-    } catch (error) {
-      partialClaim = ghReason(error);
-    }
-  }
+  const taken = Claim.take(
+    { repo, issue, signature: plan.target.signature, head },
+    ghEnv,
+  );
+  if ("refused" in taken) refuse(taken.refused);
+  const claim: Claim = taken;
   emit({ type: "claim", issue, claimed: true });
-  if (partialClaim) {
-    // The edit may have left ready-for-agent on, and then the Hand-back's re-add makes no label event
-    // to outdate this run's claim comment: the next run would lose the tie to it.
-    // If the removal fails, the reason has to say so: the dev line and the Hand-back comment would call for a rerun that can't win.
-    const removed = cleanUp(`remove ${LABELS.ready} from #${issue}`, [
-      "issue",
-      "edit",
-      issue,
-      "--repo",
-      repo,
-      "--remove-label",
-      LABELS.ready,
-    ]);
-    const alert = removed
-      ? ""
-      : `\n${LABELS.ready} may still be on #${issue}, and then claim comment ${ours.id} wins every later tie: delete it before a rerun.`;
-    return failedAfterClaim(
-      {
-        kind: "other",
-        agent: false,
-        reason: `claiming #${issue} failed partway: ${partialClaim}${alert}`,
-        dirty: false,
-      },
-      {},
-      { partialClaim: true, alert },
-    );
-  }
 
   // Set once the sandbox is closed: Sandcastle kept its worktree for uncommitted changes.
   let dirty = false;
   // Set once the agent starts: a run that throws from there on still names its agent log.
   let agentLogPath: string | undefined;
-  try {
-    return await buildAndRun();
-  } catch (error) {
-    // Past the claim, any failure hands the issue back, so it's never left claimed by a dead run.
-    return failedAfterClaim(
-      runFailure(error, dirty),
-      agentLogPath && existsSync(agentLogPath) ? { log: agentLogPath } : {},
-    );
-  }
+  // Past the claim, any failure hands the issue back, so it's never left claimed by a dead run.
+  const result =
+    claim.partial === undefined
+      ? await buildAndRun().catch((error: unknown) =>
+          failedAfterClaim(
+            runFailure(error, dirty),
+            agentLogPath && existsSync(agentLogPath)
+              ? { log: agentLogPath }
+              : {},
+          ),
+        )
+      : failedAfterClaim({
+          kind: "other",
+          agent: false,
+          reason: `claiming #${issue} failed: ${claim.partial}`,
+          dirty: false,
+        });
+  // Every Hand-back is inside the Claim: under --events the Frontend does a failed run's, and clears the Claim after it.
+  if (!deps.events || result.outcome !== "failed") claim.drop();
+  return result;
 
   /**
    * The failed result of a run past the claim. With a usage limit it carries `resets`, and `resetsAt`
    * when that converts. In --events mode the Frontend hands the issue back, so the result keeps the plain
    * reason and adds the kept work; otherwise the factory hands it back and the reason is its line.
-   * `partialClaim`: the claim edit itself failed, so the Hand-back mustn't wait for agent:working.
-   * `alert`: the end of the reason that the Hand-back's line must keep.
    */
   function failedAfterClaim(
     failure: RunFailure,
     log: { log?: string } = {},
-    { partialClaim = false, alert = "" } = {},
   ): ResultEvent {
     const at =
       failure.kind === "usage-limit"
@@ -844,87 +511,23 @@ export async function work(
       ...(failure.kind === "usage-limit" ? { resets: failure.resets } : {}),
       ...(at ? { resetsAt: at } : {}),
     };
+    const kept = keptWork(clone, branch, failure.dirty);
     if (!deps.events)
       return {
         type: "result",
         outcome: "failed",
-        reason: handBack(failure, {
-          clone,
-          repo,
-          issue,
-          branch,
-          signature: plan.target.signature,
-          env: ghEnv,
-          partialClaim,
-          alert,
-        }),
+        reason: claim.handBack(failure, kept),
         ...log,
         ...usage,
       };
-    const { kept, any } = keptWork(clone, branch, failure.dirty);
     return {
       type: "result",
       outcome: "failed",
       reason: failure.reason,
       ...log,
       ...usage,
-      ...(any ? { kept } : {}),
+      ...(kept.any ? { kept: kept.kept } : {}),
     };
-  }
-
-  /**
-   * After a failed claim edit: whether any of it landed. gh makes each change its own API call, so any
-   * of them can. Assigned to us, or to nobody but labeled agent:working or no longer ready-for-agent
-   * (the Claim Gate just saw it), means it did; assigned only to someone else means another runner claimed it.
-   * Unknown if the read-back fails, so it counts as landed: a needless Hand-back beats a stuck claim.
-   */
-  function claimLanded() {
-    try {
-      const me = gh(ghEnv, ["api", "user", "--jq", ".login"]).trim();
-      const { labels, assignees } = JSON.parse(
-        gh(ghEnv, [
-          "issue",
-          "view",
-          issue,
-          "--repo",
-          repo,
-          "--json",
-          "labels,assignees",
-        ]),
-      ) as { labels: { name: string }[]; assignees: { login: string }[] };
-      if (assignees.some((a) => a.login === me)) return true;
-      const has = (name: string) => labels.some((l) => l.name === name);
-      return (
-        assignees.length === 0 && (has(LABELS.working) || !has(LABELS.ready))
-      );
-    } catch {
-      return true;
-    }
-  }
-
-  /** After winning the tie: whether the claim edit's three changes are all on the issue. Unknown if the read fails, so it counts as intact. */
-  function claimIntact(login: string) {
-    try {
-      const { labels, assignees } = JSON.parse(
-        gh(ghEnv, [
-          "issue",
-          "view",
-          issue,
-          "--repo",
-          repo,
-          "--json",
-          "labels,assignees",
-        ]),
-      ) as { labels: { name: string }[]; assignees: { login: string }[] };
-      const has = (name: string) => labels.some((l) => l.name === name);
-      return (
-        assignees.some((a) => a.login === login) &&
-        has(LABELS.working) &&
-        !has(LABELS.ready)
-      );
-    } catch {
-      return true;
-    }
   }
 
   /** Builds the Sandbox Image, runs the agent and returns the run's result. */
@@ -1014,8 +617,8 @@ export async function work(
     );
 
     // This run's own dir, mounted into the sandbox, with the record of packages the agent added
-    // with add-package, starting empty. Keyed by the claim's run ID, so no other run touches it.
-    const runDir = at(`${plan.run.dirs}/${run}`);
+    // with add-package, starting empty. Keyed by a random run ID, so no other run touches it.
+    const runDir = at(`${plan.run.dirs}/${randomUUID()}`);
     const record = join(runDir, plan.run.record);
     mkdirSync(runDir, { recursive: true });
     let result: SandboxRunResult;
