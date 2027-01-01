@@ -1,7 +1,7 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { plural, type ResultEvent } from "./events.ts";
+import type { ResultEvent } from "./events.ts";
 import { STATE_VERSION } from "./state.ts";
 
 /**
@@ -54,10 +54,9 @@ export function registerRun(
     encoding: "utf8",
     flag: "a+",
   }).trim();
-  const runs = /^\d+$/.test(old) ? holders(at(stateLock(Number(old)))) : NaN;
-  const what = Number.isNaN(runs)
-    ? "its live runs"
-    : `${plural(runs, "run")} on State Version ${old}`;
+  const what = /^\d+$/.test(old)
+    ? `the live runs on State Version ${old}`
+    : "its live runs";
   return {
     type: "result",
     outcome: "failed",
@@ -73,23 +72,4 @@ function flock(fd: number, flag: "-sn"): boolean {
   });
   if (error) throw error;
   return status === 0;
-}
-
-/** The shared holders of the lock file at `path`, as sync.sh counts them; NaN when lslocks can't tell. */
-function holders(path: string): number {
-  try {
-    const id = execFileSync("stat", ["-c", "%Hd:%Ld %i", path], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    // READ: the sync's own exclusive lock, held or waited for, is no run.
-    return execFileSync("lslocks", ["-rn", "-o", "MAJ:MIN,INODE,MODE"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    })
-      .split("\n")
-      .filter((line) => line === `${id} READ`).length;
-  } catch {
-    return NaN;
-  }
 }
