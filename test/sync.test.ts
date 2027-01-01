@@ -159,7 +159,7 @@ exit 0
   };
 }
 
-/** The runs live on version v, counted as sync.sh's cap message counts them. */
+/** The runs live on version v: the shared holders of its marker. */
 function locks(root: string, v: string) {
   const marker = join(root, v, ".ready");
   if (!existsSync(marker)) return 0;
@@ -283,7 +283,7 @@ test("a sync that can't fast-forward the root fails before it builds", () => {
   assert.deepEqual(f.calls(), []);
 });
 
-test("the cap refuses a third Factory Version, naming the older one and its live runs", async (t) => {
+test("the cap refuses a third Factory Version, naming the older one", async (t) => {
   const f = factory();
   t.after(f.stopRuns);
   assert.equal(f.sync().status, 0);
@@ -297,7 +297,7 @@ test("the cap refuses a third Factory Version, naming the older one and its live
   assert.equal(r.status, 1);
   assert.equal(
     r.stderr,
-    `two Factory Versions already have live runs: ${f.first} has 2; sync again when they end\n`,
+    `two Factory Versions already have live runs, the older one ${f.first}; sync again when they end\n`,
   );
   assert.equal(f.current(), second);
   assert.ok(!existsSync(join(f.root, third)));
@@ -363,7 +363,7 @@ test("a sync to another State Version waits for the old runs, refuses new ones m
   const next = f.push(2);
   const s = backgroundSync(f);
   t.after(() => s.sync.kill("SIGKILL"));
-  const waiting = `draining: waiting for 1 run on State Version 1 to end before ${next} (State Version 2) becomes current. New runs are refused until then; kill this sync to cancel\n`;
+  const waiting = `draining: waiting for the live runs on State Version 1 to end before ${next} (State Version 2) becomes current. New runs are refused until then; kill this sync to cancel\n`;
   await until(() => s.stderr() === waiting, "the sync to wait");
 
   assert.deepEqual(f.refusedLaunch(), {
@@ -372,7 +372,7 @@ test("a sync to another State Version waits for the old runs, refuses new ones m
       type: "result",
       outcome: "failed",
       reason:
-        "the factory is updating: a sync waits for 1 run on State Version 1 to end; start this run again when the sync ends",
+        "the factory is updating: a sync waits for the live runs on State Version 1 to end; start this run again when the sync ends",
       retryable: true,
     },
   });

@@ -26,8 +26,6 @@
   # A version has a live run when its marker exists and the exclusive lock can't be had.
   # flock(1) would create a missing marker, so check it first; only this sync removes one.
   live() { [ -e "$1/.ready" ] && ! flock -xn "$1/.ready" true; }
-  # The shared holders of a lock file. One row per run: each run opens the file itself.
-  holders() { lslocks -rn -o MAJ:MIN,INODE,MODE | grep -cx "$(stat -c '%Hd:%Ld %i' "$1") READ"; }
   # A version's State Version, from its src/state.ts.
   state_version() {
     sed -n 's/^export const STATE_VERSION = \([0-9][0-9]*\);$/\1/p' "$1/src/state.ts" 2>/dev/null | grep . ||
@@ -46,8 +44,7 @@
       fi
     done
     if [ "$others" -ge 2 ]; then
-      runs=$(holders "$older/.ready")
-      echo "two Factory Versions already have live runs: $older has $runs; sync again when they end" >&2
+      echo "two Factory Versions already have live runs, the older one $older; sync again when they end" >&2
       exit 1
     fi
     if [ ! -e "$v/.ready" ]; then
@@ -74,9 +71,7 @@
       # Runs on the old State Version hold this shared for their whole life.
       exec 6>>".drain/state-$old.lock"
       if ! flock -xn 6; then
-        runs=$(holders ".drain/state-$old.lock")
-        [ "$runs" = 1 ] && runs='1 run' || runs="$runs runs"
-        echo "draining: waiting for $runs on State Version $old to end before $v (State Version $new) becomes current. New runs are refused until then; kill this sync to cancel" >&2
+        echo "draining: waiting for the live runs on State Version $old to end before $v (State Version $new) becomes current. New runs are refused until then; kill this sync to cancel" >&2
         flock -x 6 5>&- 8>&- || exit
       fi
       drain=$new

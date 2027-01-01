@@ -4,7 +4,7 @@ Runs a coding agent on GitHub issues, one sandboxed Docker container per task, u
 
 ## First run
 
-The factory is meant to run on Linux, macOS, and Windows through WSL. Every host needs `flock(1)` for the factory's locks: util-linux has it, and on macOS `brew install flock` installs it. Today it runs on Linux and WSL only: counting a lock's holders needs util-linux `lslocks` and GNU `stat` (#133), and switching `current` needs GNU `mv -T` (#138), and macOS ships none of them. CI runs the test suite on Ubuntu and macOS, and the macOS job fails until that changes. A green macOS job will mean the suite passes with macOS's `sh`, bash 3.2 and BSD tools, and nothing more. CI makes no real run on macOS, because a real run needs Docker.
+The factory is meant to run on Linux, macOS, and Windows through WSL. Every host needs `flock(1)` for the factory's locks: util-linux has it, and on macOS `brew install flock` installs it. Today it runs on Linux and WSL only: switching `current` needs GNU `mv -T` (#138), and macOS does not ship it. CI runs the test suite on Ubuntu and macOS, and the macOS job fails until that changes. A green macOS job will mean the suite passes with macOS's `sh`, bash 3.2 and BSD tools, and nothing more. CI makes no real run on macOS, because a real run needs Docker.
 
 ```
 git clone https://github.com/tr3mulant/sandcastle-factory.git
@@ -89,7 +89,7 @@ npm run work -- <owner>/<repo> <issue-number>
 | `npm run work:sync -- <owner>/<repo> <n>`          | `sync`, then `work`. A failed sync stops it before the run.                                                                                                          |
 | `npm run work -- <owner>/<repo> <n> --clear-claim` | Deletes the issue's Claim and nothing else, after a run that was killed. Exits 0 when there is no Claim.                                                             |
 
-Update the factory with `npm run sync`, not plain `git pull`: a pull alone builds no Factory Version. A sync never changes the code a live run uses, so it is safe while runs are live; it is refused while two older versions still have live runs. A failed install retries on the next sync. A sync to a version with another State Version Drains first: it says how many runs on the old State Version it waits for and stays in the foreground until they end, and a run started meanwhile stops at once with `failed: the factory is updating: …` and changes nothing. Killing the sync cancels the Drain, and the next sync starts it again. When more than one host works a Target Repo, sync every host before runs start on a version with a new State Version: a run on the old State Version doesn't see the new one's Claims.
+Update the factory with `npm run sync`, not plain `git pull`: a pull alone builds no Factory Version. A sync never changes the code a live run uses, so it is safe while runs are live; it is refused while two older versions still have live runs. A failed install retries on the next sync. A sync to a version with another State Version Drains first: it says which State Version's runs it waits for and stays in the foreground until they end, and a run started meanwhile stops at once with `failed: the factory is updating: …` and changes nothing. Killing the sync cancels the Drain, and the next sync starts it again. When more than one host works a Target Repo, sync every host before runs start on a version with a new State Version: a run on the old State Version doesn't see the new one's Claims.
 
 A run:
 

@@ -2137,7 +2137,7 @@ test("--events: a start while a sync holds the Drain is a retryable failed resul
     type: "result",
     outcome: "failed",
     reason:
-      "the factory is updating: a sync waits for 1 run on State Version 1 to end; start this run again when the sync ends",
+      "the factory is updating: a sync waits for the live runs on State Version 1 to end; start this run again when the sync ends",
     retryable: true,
   });
   assert.equal(exitCode(result), 1);
@@ -2199,6 +2199,18 @@ test("--clear-claim exits 0 when there is no Claim, and 1 with the reason on std
     noToken.stderr,
     /needs GH_TOKEN_ACME__WIDGET_API \(or GH_TOKEN\)\n$/,
   );
+});
+
+test("a start refused before the sync names the old State Version says the sync waits for its live runs", async (t) => {
+  const s = setup({ "composer.json": composerJson });
+  await hold(t, join(s.root, ".drain/drain.lock"), "-x");
+  assert.deepEqual(await s.work(), {
+    type: "result",
+    outcome: "failed",
+    reason:
+      "the factory is updating: a sync waits for its live runs to end; start this run again when the sync ends",
+    retryable: true,
+  });
 });
 
 test("a run that can't get the repo lock within FACTORY_CLONE_TIMEOUT stops before it clones or fetches", async () => {
